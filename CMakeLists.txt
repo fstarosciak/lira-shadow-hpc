@@ -50,6 +50,10 @@ target_link_libraries(v4 PRIVATE common common_gpu)
 add_executable(v5 versions/v5/main.cu)
 target_link_libraries(v5 PRIVATE common common_gpu)
 
+add_executable(v6 versions/v6/main.cu)
+target_link_libraries(v6 PRIVATE common common_gpu OpenMP::OpenMP_CXX)
+target_compile_options(v6 PRIVATE "$<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-fopenmp>")
+
 # ---------- narzędzia ----------
 add_executable(hello tools/hello.cu)
 target_include_directories(hello PRIVATE common)

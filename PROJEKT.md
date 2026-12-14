@@ -103,7 +103,7 @@ Każde zadanie = osobny, mały krok, który agent może wziąć samodzielnie. **
 - [x] **T2.4** Batched GEMM (`blockIdx.z` = model) + ciągły układ wag `[model][warstwa]` w arenie.
   → 32 modele × 30 epok: 22.3 s vs 26.3 s v3 (i ~590 s v0); VRAM 2.42 MB/model, budżet ~3480 modeli. `versions/v4/NOTES.md`.
 - [x] **T2.5** Fused epilog bias+ReLU w GEMM (v4, `FUSE=true`). Softmax+CE+grad już fused od v2.
-- [ ] **T2.6** Bit-packing danych wejściowych + kernel pierwszej warstwy na bitach.
+- [ ] **T2.6** Bit-packing danych wejściowych + kernel pierwszej warstwy na bitach. (po M3; oszacowanie: 600 bitów = 75 B zamiast 2400 B → ~32× mniej danych na PCIe/VRAM)
 
 ### Faza 3 — DP-SGD
 - [x] **T3.1** Wariant naiwny zastąpiony analizą: materializacja per-sample = B×params×4 B ≈ 92 MB/model
@@ -113,9 +113,11 @@ Każde zadanie = osobny, mały krok, który agent może wziąć samodzielnie. **
 - [x] **T3.3** Accountant RDP (moments accountant, Abadi 2016) w `common/rdp.cpp` + `test_rdp`.
 
 ### Faza 4 — System i overlap
-- [ ] **T4.1** `v5`: CPU+GPU jednocześnie, podział proporcjonalny do throughputu.
-- [ ] **T4.2** `v6`: streams + pinned memory + double buffering; wariant Unified Memory do porównania.
-- [ ] **T4.3** LiRA: batched inferencja wszystkich modeli, liczenie AUC i TPR@0.1% FPR (może być Python na wynikach).
+- [x] **T4.1** `v6`: CPU+GPU jednocześnie (`omp parallel sections`), `--gpu-models K` podział; wyniki = v0/v4.
+  → 4 GPU + 4 CPU naraz: 9.2 s dla 8 modeli × 3 epoki; krzywa podziału → M4 (T5.2). `versions/v6/NOTES.md`.
+- [x] **T4.2** `v6`: pinned (`cudaMallocHost`) + 2 streamy + double buffering + eventy (overlap H2D/compute).
+  Wariant Unified Memory (Pascal page faulting) — do porównania w M4.
+- [x] **T4.3** `v6 --lira 1`: scoring LiRA (logit IN/OUT, AUC rangowe, TPR@0.1%FPR) — 8 modeli × 10 epok: AUC=0.553.
 
 ### Faza 5 — Badania (M4)
 - [ ] **T5.1** `bench.sh` + `plots.py`: rozgrzewka, ≥10 powtórzeń, mediana + odchylenie, CSV.

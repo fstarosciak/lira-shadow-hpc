@@ -88,6 +88,16 @@ std::vector<ShadowResult> train_shadow_batched_gpu(const Dataset& ds, const Spli
                                                    const TrainConfig& cfg, uint64_t seed,
                                                    GemmImpl impl);
 
+// v6: jak train_shadow_batched_gpu, ale dla wskazanej listy modeli (do podziału CPU/GPU)
+// i opcjonalnie z pinned memory + 2 streamami + double buffering (overlap H2D z compute).
+// Zwraca wyniki w kolejności model_ids.
+std::vector<ShadowResult> train_shadow_batched_gpu_ids(const Dataset& ds, const Split& split,
+                                                       const std::vector<int>& model_ids,
+                                                       const std::vector<int>& dims,
+                                                       const TrainConfig& cfg, uint64_t seed,
+                                                       GemmImpl impl, bool use_streams,
+                                                       std::vector<float>* out_params = nullptr);
+
 // Ghost norm (DP-SGD): norm2[m*B+i] = ||g_i||² = Σ_l (||a_i^l||²·||δ_i^l||² + ||δ_i^l||²).
 // Eksponowane dla testów (test_kernels porównuje z jawnym iloczynem zewnętrznym na CPU).
 void gpu_ghost_norm2(const float* const* act_ptrs, const float* const* delta_ptrs,

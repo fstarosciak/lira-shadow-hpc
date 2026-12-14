@@ -786,10 +786,13 @@ BatchedGpuModels batched_gpu_create(const Mlp& proto, int n_models, int max_batc
   return g;
 }
 
-std::vector<ShadowResult> train_shadow_batched_gpu(const Dataset& ds, const Split& split,
-                                                   int n_models, const std::vector<int>& dims,
-                                                   const TrainConfig& cfg, uint64_t seed,
-                                                   GemmImpl impl) {
+std::vector<ShadowResult> train_shadow_batched_gpu_ids(const Dataset& ds, const Split& split,
+                                                       const std::vector<int>& model_ids,
+                                                       const std::vector<int>& dims,
+                                                       const TrainConfig& cfg, uint64_t seed,
+                                                       GemmImpl impl, bool use_streams,
+                                                       std::vector<float>* out_params) {
+  const int n_models = static_cast<int>(model_ids.size());
   const int L = static_cast<int>(dims.size()) - 1;
   const int F = dims[0];
   const int C = dims[L];
@@ -800,8 +803,8 @@ std::vector<ShadowResult> train_shadow_batched_gpu(const Dataset& ds, const Spli
   std::vector<std::mt19937_64> rngs;
   std::vector<float> host_params((size_t)n_models * proto.params.size());
   for (int m = 0; m < n_models; ++m) {
-    members[m] = member_indices(split.pool, m, seed);
-    rngs.emplace_back(make_rng(seed, RngPurpose::kTrain, static_cast<uint32_t>(m)));
+    members[m] = member_indices(split.pool, model_ids[m], seed);
+    rngs.emplace_back(make_rng(seed, RngPurpose::kTrain, static_cast<uint32_t>(model_ids[m])));
     Mlp mlp(dims);
     init_he(mlp, rngs.back());
     std::copy(mlp.params.begin(), mlp.params.end(), host_params.begin() + (size_t)m * proto.params.size());
@@ -830,6 +833,21 @@ std::vector<ShadowResult> train_shadow_batched_gpu(const Dataset& ds, const Spli
   std::vector<std::vector<float>> hx(n_models, std::vector<float>((size_t)cfg.batch * F));
   std::vector<std::vector<int32_t>> hy(n_models, std::vector<int32_t>(cfg.batch));
 
+  // v6: pinned host + 2 streamy + double buffering — kopia H2D batcha t+1 leci równolegle
+  // z obliczeniami batcha t (na streamie kopiującym), compute czeka tylko na swoją kopię.
+  float* pinned_x[2] = {nullptr, nullptr};
+  int32_t* pinned_y[2] = {nullptr, nullptr};
+  cudaStream_t copy_stream[2] = {nullptr, nullptr};
+  cudaEvent_t copy_done[2] = {nullptr, nullptr};
+  if (use_streams) {
+    for (int b = 0; b < 2; ++b) {
+      CUDA_CHECK(cudaMallocHost(&pinned_x[b], (size_t)n_models * cfg.batch * F * sizeof(float)));
+      CUDA_CHECK(cudaMallocHost(&pinned_y[b], (size_t)n_models * cfg.batch * sizeof(int32_t)));
+      CUDA_CHECK(cudaStreamCreate(&copy_stream[b]));
+      CUDA_CHECK(cudaEventCreate(&copy_done[b]));
+    }
+  }
+
   std::vector<ShadowResult> results(n_models);
   std::vector<double> loss_sum(n_models, 0.0);
   for (int epoch = 0; epoch < cfg.epochs; ++epoch) {
@@ -837,13 +855,33 @@ std::vector<ShadowResult> train_shadow_batched_gpu(const Dataset& ds, const Spli
     for (int m = 0; m < n_models; ++m) std::shuffle(members[m].begin(), members[m].end(), rngs[m]);
     for (size_t start = 0; start < members[0].size(); start += cfg.batch) {
       const int B = static_cast<int>(std::min<size_t>(cfg.batch, members[0].size() - start));
-      // H2D batchy — po jednym memcpy na model (v6: pinned + streamy + double buffering)
-      for (int m = 0; m < n_models; ++m) {
-        gather_batch(ds, members[m].data() + start, B, hx[m].data(), hy[m].data());
-        CUDA_CHECK(cudaMemcpy(g.act + (size_t)m * g.act_stride + g.act_off[0], hx[m].data(),
-                              (size_t)B * F * sizeof(float), cudaMemcpyHostToDevice));
-        CUDA_CHECK(cudaMemcpy(g.labels + (size_t)m * cfg.batch, hy[m].data(),
-                              (size_t)B * sizeof(int32_t), cudaMemcpyHostToDevice));
+      if (use_streams) {
+        const int buf = static_cast<int>(start / cfg.batch) % 2;
+        float* px = pinned_x[buf];
+        int32_t* py = pinned_y[buf];
+        for (int m = 0; m < n_models; ++m) {
+          gather_batch(ds, members[m].data() + start, B, px + (size_t)m * cfg.batch * F,
+                       py + (size_t)m * cfg.batch);
+        }
+        for (int m = 0; m < n_models; ++m) {
+          CUDA_CHECK(cudaMemcpyAsync(g.act + (size_t)m * g.act_stride + g.act_off[0],
+                                     px + (size_t)m * cfg.batch * F, (size_t)B * F * sizeof(float),
+                                     cudaMemcpyHostToDevice, copy_stream[buf]));
+          CUDA_CHECK(cudaMemcpyAsync(g.labels + (size_t)m * cfg.batch, py + (size_t)m * cfg.batch,
+                                     (size_t)B * sizeof(int32_t), cudaMemcpyHostToDevice,
+                                     copy_stream[buf]));
+        }
+        CUDA_CHECK(cudaEventRecord(copy_done[buf], copy_stream[buf]));
+        // compute (default stream) czeka tylko na tę kopię — poprzedni batch już się liczył
+        CUDA_CHECK(cudaStreamWaitEvent(nullptr, copy_done[buf]));
+      } else {
+        for (int m = 0; m < n_models; ++m) {
+          gather_batch(ds, members[m].data() + start, B, hx[m].data(), hy[m].data());
+          CUDA_CHECK(cudaMemcpy(g.act + (size_t)m * g.act_stride + g.act_off[0], hx[m].data(),
+                                (size_t)B * F * sizeof(float), cudaMemcpyHostToDevice));
+          CUDA_CHECK(cudaMemcpy(g.labels + (size_t)m * cfg.batch, hy[m].data(),
+                                (size_t)B * sizeof(int32_t), cudaMemcpyHostToDevice));
+        }
       }
       // forward: GEMM + bias + ReLU w jednym kernelu (FUSE)
       for (int l = 0; l < L; ++l) {
@@ -922,6 +960,7 @@ std::vector<ShadowResult> train_shadow_batched_gpu(const Dataset& ds, const Spli
   // Accuracy per model na CPU (referencja) po pobraniu wag.
   std::vector<float> back((size_t)n_models * g.param_stride);
   CUDA_CHECK(cudaMemcpy(back.data(), g.params, back.size() * sizeof(float), cudaMemcpyDeviceToHost));
+  if (out_params) *out_params = back;  // np. do scoringu LiRA w v6
   for (int m = 0; m < n_models; ++m) {
     Mlp mlp(dims);
     std::copy(back.begin() + (size_t)m * g.param_stride, back.begin() + (size_t)(m + 1) * g.param_stride,
@@ -930,7 +969,24 @@ std::vector<ShadowResult> train_shadow_batched_gpu(const Dataset& ds, const Spli
     results[m].train_acc = accuracy(mlp, ws, ds, members[m]);
     results[m].test_acc = accuracy(mlp, ws, ds, split.test);
   }
+  if (use_streams) {
+    for (int b = 0; b < 2; ++b) {
+      CUDA_CHECK(cudaEventDestroy(copy_done[b]));
+      CUDA_CHECK(cudaStreamDestroy(copy_stream[b]));
+      CUDA_CHECK(cudaFreeHost(pinned_x[b]));
+      CUDA_CHECK(cudaFreeHost(pinned_y[b]));
+    }
+  }
   return results;
+}
+
+std::vector<ShadowResult> train_shadow_batched_gpu(const Dataset& ds, const Split& split,
+                                                   int n_models, const std::vector<int>& dims,
+                                                   const TrainConfig& cfg, uint64_t seed,
+                                                   GemmImpl impl) {
+  std::vector<int> ids(n_models);
+  for (int m = 0; m < n_models; ++m) ids[m] = m;
+  return train_shadow_batched_gpu_ids(ds, split, ids, dims, cfg, seed, impl, false, nullptr);
 }
 
 ShadowResult train_shadow_gpu(const Dataset& ds, const Split& split, int model_id,
