@@ -1,0 +1,7 @@
+build/
+results/
+data/*
+!data/get_data.sh
+*.nsys-rep
+*.ncu-rep
+.DS_Store

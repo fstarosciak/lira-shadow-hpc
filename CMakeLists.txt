@@ -1,0 +1,54 @@
+cmake_minimum_required(VERSION 3.18)  # 3.18: wsparcie CMAKE_CUDA_ARCHITECTURES
+
+# Ustawienia kompilatorów muszą być PRZED project(), bo project() je wykrywa.
+# CUDA 12.4 (serwer) obsługuje gcc ≤ 13, a domyślny gcc na Debianie 13 to 14 → wymuszamy g++-13.
+# C++ też kompilujemy g++-13, żeby cały projekt budował jeden kompilator.
+set(CMAKE_CXX_COMPILER g++-13 CACHE STRING "")
+set(CMAKE_CUDA_HOST_COMPILER g++-13 CACHE STRING "")
+set(CMAKE_CUDA_ARCHITECTURES 61 CACHE STRING "")  # GTX 1070 = Pascal, compute capability 6.1
+
+project(shadow_hpc LANGUAGES CXX CUDA)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_CUDA_STANDARD 17)
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release)  # Release = -O3 -DNDEBUG; pomiary zawsze na Release
+endif()
+add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra>")
+# -lineinfo: mapowanie SASS → linie źródła w Nsight Compute, bez spowalniania kodu (w odróżnieniu od -G).
+add_compile_options("$<$<COMPILE_LANGUAGE:CUDA>:-lineinfo>")
+
+find_package(OpenMP REQUIRED)
+
+# ---------- wspólny kod CPU ----------
+add_library(common STATIC common/dataset.cpp common/mlp_cpu.cpp)
+target_include_directories(common PUBLIC common)
+
+# ---------- wersje ----------
+add_executable(v0 versions/v0/main.cpp)
+target_link_libraries(v0 PRIVATE common)
+
+add_executable(v1 versions/v1/main.cpp)
+target_link_libraries(v1 PRIVATE common OpenMP::OpenMP_CXX)
+
+# ---------- narzędzia ----------
+add_executable(hello tools/hello.cu)
+target_include_directories(hello PRIVATE common)
+# Target OpenMP::OpenMP_CXX daje flagi kompilacji tylko plikom C++, więc dla .cu
+# przekazujemy -fopenmp do kompilatora hosta ręcznie (linkowanie bierzemy z targetu).
+target_compile_options(hello PRIVATE "$<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-fopenmp>")
+target_link_libraries(hello PRIVATE OpenMP::OpenMP_CXX)
+
+# ---------- testy (ctest) ----------
+enable_testing()
+foreach(t test_dataset test_mlp_cpu)
+  add_executable(${t} tests/${t}.cpp)
+  target_link_libraries(${t} PRIVATE common)
+  add_test(NAME ${t} COMMAND ${t})
+endforeach()
+
+add_executable(test_cuda_common tests/test_cuda_common.cu)
+target_include_directories(test_cuda_common PRIVATE common)
+add_test(NAME test_cuda_common COMMAND test_cuda_common)
