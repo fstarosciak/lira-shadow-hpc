@@ -1,8 +1,9 @@
 build/
-results/
+results/*
 !results/*.csv
 data/*
 !data/get_data.sh
 *.nsys-rep
 *.ncu-rep
+*.qdstrm
 .DS_Store
