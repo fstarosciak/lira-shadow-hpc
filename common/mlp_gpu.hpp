@@ -9,6 +9,7 @@
 
 #include "dataset.hpp"
 #include "device_buffer.cuh"
+#include "memory/arena.cuh"
 #include "mlp_cpu.hpp"
 
 // Wariant implementacji GEMM: v2 używa kNaive, v3 dokłada kafelkowanie (kTiled/kTiledVec).
@@ -54,3 +55,29 @@ double bench_gemm_gpu(char variant, GemmImpl impl, int M, int N, int K, int reps
 ShadowResult train_shadow_gpu(const Dataset& ds, const Split& split, int model_id,
                               const std::vector<int>& dims, const TrainConfig& cfg, uint64_t seed,
                               GemmImpl impl);
+
+// v4: batched multi-model — n_models modeli w jednym launchu kerneli (blockIdx.z = model),
+// bufory w jednej arenie. Fused epilog (bias+ReLU w GEMM).
+struct BatchedGpuModels {
+  std::vector<int> dims;
+  int n_models = 0;
+  int max_batch = 0;
+  std::vector<size_t> w_off, b_off, act_off, delta_off;
+  size_t param_stride = 0;  // rozmiar params jednego modelu
+  size_t act_stride = 0;    // rozmiar act jednego modelu
+  size_t delta_stride = 0;
+  float* params = nullptr;   // [n_models][param_stride] — w arenie
+  float* grad = nullptr;
+  float* act = nullptr;      // [n_models][act_stride]
+  float* delta = nullptr;
+  int32_t* labels = nullptr;  // [n_models][max_batch]
+  float* loss = nullptr;      // [n_models]
+};
+
+BatchedGpuModels batched_gpu_create(const Mlp& proto, int n_models, int max_batch, Arena& arena);
+
+// Trenuje n_models modeli shadow jednocześnie na GPU. Wyniki per model jak w v0/v2/v3.
+std::vector<ShadowResult> train_shadow_batched_gpu(const Dataset& ds, const Split& split,
+                                                   int n_models, const std::vector<int>& dims,
+                                                   const TrainConfig& cfg, uint64_t seed,
+                                                   GemmImpl impl);

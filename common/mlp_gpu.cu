@@ -450,6 +450,373 @@ float gpu_train_model(GpuModel& g, const Dataset& ds, std::vector<int> train_idx
   return epoch_loss;
 }
 
+// ---------- batched multi-model (v4) ----------
+// Wszystkie modele w JEDNYM launchu: blockIdx.z = model. Wagi/aktywacje/delty
+// wszystkich modeli siedzą w ciągłych buforach [model][...], stride per model.
+// FUSE: epilog GEMM od razu dodaje bias i robi ReLU (v4, T2.5) — mniej kernelów,
+// mniej ruchu przez global memory.
+
+template <bool TA, bool TB, bool VEC, bool FUSE>
+__global__ void gemm_tiled_batched_kernel(int M, int N, int K, const float* A, const float* B,
+                                          float* C, int n_models, size_t a_stride,
+                                          size_t b_stride, size_t c_stride, const float* bias,
+                                          size_t bias_stride, int relu) {
+  constexpr int TM = 64, TN = 64, TK = 16, RM = 4, RN = 4;
+  __shared__ float As[TM][TK + 1];
+  __shared__ float Bs[TK][TN + 1];
+  const int m = blockIdx.z;
+  const float* Am = A + (size_t)m * a_stride;
+  const float* Bm = B + (size_t)m * b_stride;
+  float* Cm = C + (size_t)m * c_stride;
+  const int tx = threadIdx.x % (TN / RN);
+  const int ty = threadIdx.x / (TN / RN);
+  const int i0 = blockIdx.y * TM;
+  const int j0 = blockIdx.x * TN;
+  float acc[RM][RN];
+#pragma unroll
+  for (int r = 0; r < RM; ++r)
+    for (int s = 0; s < RN; ++s) acc[r][s] = 0.0f;
+
+  const int l = threadIdx.x;
+  for (int k0 = 0; k0 < K; k0 += TK) {
+    if constexpr (!TA) {
+      const int r_a = l / 4, c_a = (l % 4) * 4;
+      if constexpr (VEC) {
+        if (i0 + r_a < M && k0 + c_a + 3 < K) {
+          const float4 v = *reinterpret_cast<const float4*>(Am + (size_t)(i0 + r_a) * K + k0 + c_a);
+          As[r_a][c_a] = v.x; As[r_a][c_a + 1] = v.y; As[r_a][c_a + 2] = v.z; As[r_a][c_a + 3] = v.w;
+        } else {
+          for (int t = 0; t < 4; ++t)
+            As[r_a][c_a + t] = (i0 + r_a < M && k0 + c_a + t < K) ? Am[(size_t)(i0 + r_a) * K + k0 + c_a + t] : 0.0f;
+        }
+      } else {
+        for (int t = 0; t < 4; ++t)
+          As[r_a][c_a + t] = (i0 + r_a < M && k0 + c_a + t < K) ? Am[(size_t)(i0 + r_a) * K + k0 + c_a + t] : 0.0f;
+      }
+    } else {
+      const int k_a = l / 16, i_a = (l % 16) * 4;
+      if constexpr (VEC) {
+        if (k0 + k_a < K && i0 + i_a + 3 < M) {
+          const float4 v = *reinterpret_cast<const float4*>(Am + (size_t)(k0 + k_a) * M + i0 + i_a);
+          As[i_a][k_a] = v.x; As[i_a + 1][k_a] = v.y; As[i_a + 2][k_a] = v.z; As[i_a + 3][k_a] = v.w;
+        } else {
+          for (int t = 0; t < 4; ++t)
+            As[i_a + t][k_a] = (k0 + k_a < K && i0 + i_a + t < M) ? Am[(size_t)(k0 + k_a) * M + i0 + i_a + t] : 0.0f;
+        }
+      } else {
+        for (int t = 0; t < 4; ++t)
+          As[i_a + t][k_a] = (k0 + k_a < K && i0 + i_a + t < M) ? Am[(size_t)(k0 + k_a) * M + i0 + i_a + t] : 0.0f;
+      }
+    }
+    if constexpr (!TB) {
+      const int k_b = l / 16, j_b = (l % 16) * 4;
+      if constexpr (VEC) {
+        if (k0 + k_b < K && j0 + j_b + 3 < N) {
+          const float4 v = *reinterpret_cast<const float4*>(Bm + (size_t)(k0 + k_b) * N + j0 + j_b);
+          Bs[k_b][j_b] = v.x; Bs[k_b][j_b + 1] = v.y; Bs[k_b][j_b + 2] = v.z; Bs[k_b][j_b + 3] = v.w;
+        } else {
+          for (int t = 0; t < 4; ++t)
+            Bs[k_b][j_b + t] = (k0 + k_b < K && j0 + j_b + t < N) ? Bm[(size_t)(k0 + k_b) * N + j0 + j_b + t] : 0.0f;
+        }
+      } else {
+        for (int t = 0; t < 4; ++t)
+          Bs[k_b][j_b + t] = (k0 + k_b < K && j0 + j_b + t < N) ? Bm[(size_t)(k0 + k_b) * N + j0 + j_b + t] : 0.0f;
+      }
+    } else {
+      const int j_b = l / 4, k_b = (l % 4) * 4;
+      if constexpr (VEC) {
+        if (j0 + j_b < N && k0 + k_b + 3 < K) {
+          const float4 v = *reinterpret_cast<const float4*>(Bm + (size_t)(j0 + j_b) * K + k0 + k_b);
+          Bs[k_b][j_b] = v.x; Bs[k_b + 1][j_b] = v.y; Bs[k_b + 2][j_b] = v.z; Bs[k_b + 3][j_b] = v.w;
+        } else {
+          for (int t = 0; t < 4; ++t)
+            Bs[k_b + t][j_b] = (j0 + j_b < N && k0 + k_b + t < K) ? Bm[(size_t)(j0 + j_b) * K + k0 + k_b + t] : 0.0f;
+        }
+      } else {
+        for (int t = 0; t < 4; ++t)
+          Bs[k_b + t][j_b] = (j0 + j_b < N && k0 + k_b + t < K) ? Bm[(size_t)(j0 + j_b) * K + k0 + k_b + t] : 0.0f;
+      }
+    }
+    __syncthreads();
+#pragma unroll
+    for (int k = 0; k < TK; ++k) {
+      float a[RM], b[RN];
+#pragma unroll
+      for (int r = 0; r < RM; ++r) a[r] = As[ty * RM + r][k];
+#pragma unroll
+      for (int s = 0; s < RN; ++s) b[s] = Bs[k][tx * RN + s];
+#pragma unroll
+      for (int r = 0; r < RM; ++r)
+#pragma unroll
+        for (int s = 0; s < RN; ++s) acc[r][s] += a[r] * b[s];
+    }
+    __syncthreads();
+  }
+#pragma unroll
+  for (int r = 0; r < RM; ++r) {
+    const int i = i0 + ty * RM + r;
+    if (i >= M) continue;
+#pragma unroll
+    for (int s = 0; s < RN; ++s) {
+      const int j = j0 + tx * RN + s;
+      if (j >= N) continue;
+      float v = acc[r][s];
+      if constexpr (FUSE) {
+        // epilog: bias per model + opcjonalne ReLU — bez osobnego kernela
+        v += bias[(size_t)m * bias_stride + j];
+        if (relu) v = fmaxf(v, 0.0f);
+      }
+      Cm[(size_t)i * N + j] = v;
+    }
+  }
+}
+
+template <bool TA, bool TB, bool FUSE>
+static void gemm_tiled_batched_launch(int n_models, size_t a_stride, size_t b_stride,
+                                      size_t c_stride, int M, int N, int K, const float* A,
+                                      const float* B, float* C, const float* bias,
+                                      size_t bias_stride, bool relu, bool vec) {
+  const dim3 block(256);
+  const dim3 grid((N + 63) / 64, (M + 63) / 64, n_models);
+  if (vec)
+    gemm_tiled_batched_kernel<TA, TB, true, FUSE><<<grid, block>>>(
+        M, N, K, A, B, C, n_models, a_stride, b_stride, c_stride, bias, bias_stride, relu ? 1 : 0);
+  else
+    gemm_tiled_batched_kernel<TA, TB, false, FUSE><<<grid, block>>>(
+        M, N, K, A, B, C, n_models, a_stride, b_stride, c_stride, bias, bias_stride, relu ? 1 : 0);
+  CUDA_CHECK(cudaGetLastError());
+}
+
+// Batched odpowiedniki pozostałych kerneli: model = blockIdx.y (lub zwinięte w 1D).
+
+__global__ void softmax_xent_batched_kernel(const float* logits, const int32_t* labels,
+                                            float* delta, float* loss_out, int B, int C,
+                                            size_t logit_stride, size_t label_stride,
+                                            size_t delta_stride) {
+  extern __shared__ float smem[];
+  float* red = smem + C;
+  const int i = blockIdx.x;   // próbka
+  const int m = blockIdx.y;   // model
+  if (i >= B) return;
+  const float* z = logits + (size_t)m * logit_stride + (size_t)i * C;
+  float* d = delta + (size_t)m * delta_stride + (size_t)i * C;
+  for (int j = threadIdx.x; j < C; j += blockDim.x) smem[j] = z[j];
+  __syncthreads();
+  float lmax = -3.4e38f;
+  for (int j = threadIdx.x; j < C; j += blockDim.x) lmax = fmaxf(lmax, smem[j]);
+  red[threadIdx.x] = lmax;
+  __syncthreads();
+  for (int off = blockDim.x / 2; off > 0; off >>= 1) {
+    if (threadIdx.x < off) red[threadIdx.x] = fmaxf(red[threadIdx.x], red[threadIdx.x + off]);
+    __syncthreads();
+  }
+  const float zmax = red[0];
+  __syncthreads();
+  float lsum = 0.0f;
+  for (int j = threadIdx.x; j < C; j += blockDim.x) {
+    const float e = expf(smem[j] - zmax);
+    smem[j] = e;
+    lsum += e;
+  }
+  red[threadIdx.x] = lsum;
+  __syncthreads();
+  for (int off = blockDim.x / 2; off > 0; off >>= 1) {
+    if (threadIdx.x < off) red[threadIdx.x] += red[threadIdx.x + off];
+    __syncthreads();
+  }
+  const float sum = red[0];
+  const int y = labels[(size_t)m * label_stride + i];
+  if (threadIdx.x == 0) atomicAdd(loss_out + m, logf(sum) - (z[y] - zmax));
+  for (int j = threadIdx.x; j < C; j += blockDim.x)
+    d[j] = (smem[j] / sum - (j == y ? 1.0f : 0.0f)) / B;
+}
+
+__global__ void db_reduce_batched_kernel(const float* delta, float* db, int B, int out,
+                                         size_t delta_stride, size_t db_stride) {
+  const int j = blockIdx.x * blockDim.x + threadIdx.x;
+  const int m = blockIdx.y;
+  if (j >= out) return;
+  const float* d = delta + (size_t)m * delta_stride;
+  float s = 0.0f;
+  for (int i = 0; i < B; ++i) s += d[(size_t)i * out + j];
+  db[(size_t)m * db_stride + j] = s;
+}
+
+__global__ void relu_mask_batched_kernel(float* d_prev, const float* act, int n, int n_models,
+                                         size_t d_stride, size_t a_stride) {
+  const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+  if (idx >= n_models * n) return;  // dokładny guard (gridDim*blockDim może być większe)
+  const int m = idx / n;  // model
+  const int i = idx % n;
+  const float a = act[(size_t)m * a_stride + i];
+  if (a <= 0.0f) d_prev[(size_t)m * d_stride + i] = 0.0f;
+}
+
+__global__ void sgd_batched_kernel(float* params, const float* grad, int n, int n_models,
+                                   size_t stride, float lr) {
+  const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+  if (idx >= n_models * n) return;  // dokładny guard (gridDim*blockDim może być większe)
+  const size_t base = (size_t)(idx / n) * stride;
+  const int i = idx % n;
+  params[base + i] -= lr * grad[base + i];
+}
+
+// ---------- BatchedGpuModels + trening wielu modeli naraz ----------
+
+BatchedGpuModels batched_gpu_create(const Mlp& proto, int n_models, int max_batch, Arena& arena) {
+  BatchedGpuModels g;
+  g.dims = proto.dims;
+  g.n_models = n_models;
+  g.max_batch = max_batch;
+  g.w_off = proto.w_off;
+  g.b_off = proto.b_off;
+  g.param_stride = proto.params.size();
+
+  size_t act_total = 0, delta_total = 0;
+  const int L = proto.num_layers();
+  for (int l = 0; l <= L; ++l) {
+    g.act_off.push_back(act_total);
+    act_total += (size_t)max_batch * proto.dims[l];
+  }
+  for (int l = 0; l < L; ++l) {
+    g.delta_off.push_back(delta_total);
+    delta_total += (size_t)max_batch * proto.dims[l + 1];
+  }
+  g.act_stride = act_total;
+  g.delta_stride = delta_total;
+
+  // Wszystkie bufory z jednej areny — jedna alokacja zamiast 6*n_models cudaMalloc.
+  g.params = arena.alloc<float>((size_t)n_models * g.param_stride);
+  g.grad = arena.alloc<float>((size_t)n_models * g.param_stride);
+  g.act = arena.alloc<float>((size_t)n_models * act_total);
+  g.delta = arena.alloc<float>((size_t)n_models * delta_total);
+  g.labels = arena.alloc<int32_t>((size_t)n_models * max_batch);
+  g.loss = arena.alloc<float>(n_models);
+  return g;
+}
+
+std::vector<ShadowResult> train_shadow_batched_gpu(const Dataset& ds, const Split& split,
+                                                   int n_models, const std::vector<int>& dims,
+                                                   const TrainConfig& cfg, uint64_t seed,
+                                                   GemmImpl impl) {
+  const int L = static_cast<int>(dims.size()) - 1;
+  const int F = dims[0];
+  const int C = dims[L];
+
+  // Host: inicjalizacja każdego modelu osobnym strumieniem (jak v0/v2/v3 — te same wagi).
+  Mlp proto(dims);
+  std::vector<std::vector<int>> members(n_models);
+  std::vector<std::mt19937_64> rngs;
+  std::vector<float> host_params((size_t)n_models * proto.params.size());
+  for (int m = 0; m < n_models; ++m) {
+    members[m] = member_indices(split.pool, m, seed);
+    rngs.emplace_back(make_rng(seed, RngPurpose::kTrain, static_cast<uint32_t>(m)));
+    Mlp mlp(dims);
+    init_he(mlp, rngs.back());
+    std::copy(mlp.params.begin(), mlp.params.end(), host_params.begin() + (size_t)m * proto.params.size());
+  }
+
+  // Arena na wszystkie bufory GPU (T2.2) — rozmiar policzony z budżetu.
+  const size_t act_total = [&] {
+    size_t s = 0;
+    for (int l = 0; l <= L; ++l) s += (size_t)cfg.batch * dims[l];
+    return s;
+  }();
+  const size_t delta_total = [&] {
+    size_t s = 0;
+    for (int l = 0; l < L; ++l) s += (size_t)cfg.batch * dims[l + 1];
+    return s;
+  }();
+  const size_t arena_bytes =
+      (size_t)n_models * (2 * proto.params.size() * sizeof(float) + (act_total + delta_total) * sizeof(float) +
+                          (size_t)cfg.batch * (F * sizeof(float) + sizeof(int32_t))) +
+      n_models * sizeof(float);
+  Arena arena(arena_bytes);
+  BatchedGpuModels g = batched_gpu_create(proto, n_models, cfg.batch, arena);
+  CUDA_CHECK(cudaMemcpy(g.params, host_params.data(), host_params.size() * sizeof(float),
+                        cudaMemcpyHostToDevice));
+
+  std::vector<std::vector<float>> hx(n_models, std::vector<float>((size_t)cfg.batch * F));
+  std::vector<std::vector<int32_t>> hy(n_models, std::vector<int32_t>(cfg.batch));
+
+  std::vector<ShadowResult> results(n_models);
+  std::vector<double> loss_sum(n_models, 0.0);
+  for (int epoch = 0; epoch < cfg.epochs; ++epoch) {
+    std::fill(loss_sum.begin(), loss_sum.end(), 0.0);
+    for (int m = 0; m < n_models; ++m) std::shuffle(members[m].begin(), members[m].end(), rngs[m]);
+    for (size_t start = 0; start < members[0].size(); start += cfg.batch) {
+      const int B = static_cast<int>(std::min<size_t>(cfg.batch, members[0].size() - start));
+      // H2D batchy — po jednym memcpy na model (v6: pinned + streamy + double buffering)
+      for (int m = 0; m < n_models; ++m) {
+        gather_batch(ds, members[m].data() + start, B, hx[m].data(), hy[m].data());
+        CUDA_CHECK(cudaMemcpy(g.act + (size_t)m * g.act_stride + g.act_off[0], hx[m].data(),
+                              (size_t)B * F * sizeof(float), cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemcpy(g.labels + (size_t)m * cfg.batch, hy[m].data(),
+                              (size_t)B * sizeof(int32_t), cudaMemcpyHostToDevice));
+      }
+      // forward: GEMM + bias + ReLU w jednym kernelu (FUSE)
+      for (int l = 0; l < L; ++l) {
+        const int in = dims[l], out = dims[l + 1];
+        const bool vec = impl == GemmImpl::kTiledVec && in % 4 == 0 && out % 4 == 0;
+        gemm_tiled_batched_launch<false, false, true>(
+            n_models, g.act_stride, g.param_stride, g.act_stride, B, out, in,
+            g.act + g.act_off[l], g.params + g.w_off[l], g.act + g.act_off[l + 1],
+            g.params + g.b_off[l], g.param_stride, l < L - 1, vec);
+      }
+      CUDA_CHECK(cudaMemset(g.loss, 0, n_models * sizeof(float)));
+      softmax_xent_batched_kernel<<<dim3(B, n_models), 128, (C + 128) * sizeof(float)>>>(
+          g.act + g.act_off[L], g.labels, g.delta + g.delta_off[L - 1], g.loss, B, C,
+          g.act_stride, cfg.batch, g.delta_stride);
+      CUDA_CHECK(cudaGetLastError());
+      // backward
+      for (int l = L - 1; l >= 0; --l) {
+        const int in = dims[l], out = dims[l + 1];
+        const bool vec_tn = impl == GemmImpl::kTiledVec && in % 4 == 0 && out % 4 == 0;
+        gemm_tiled_batched_launch<true, false, false>(
+            n_models, g.act_stride, g.delta_stride, g.param_stride, in, out, B,
+            g.act + g.act_off[l], g.delta + g.delta_off[l], g.grad + g.w_off[l], nullptr, 0, false, vec_tn);
+        db_reduce_batched_kernel<<<dim3((out + 255) / 256, n_models), 256>>>(
+            g.delta + g.delta_off[l], g.grad + g.b_off[l], B, out, g.delta_stride, g.param_stride);
+        CUDA_CHECK(cudaGetLastError());
+        if (l > 0) {
+          const bool vec_nt = impl == GemmImpl::kTiledVec && out % 4 == 0 && in % 4 == 0;
+          gemm_tiled_batched_launch<false, true, false>(
+              n_models, g.delta_stride, g.param_stride, g.delta_stride, B, in, out,
+              g.delta + g.delta_off[l], g.params + g.w_off[l], g.delta + g.delta_off[l - 1],
+              nullptr, 0, false, vec_nt);
+          relu_mask_batched_kernel<<<(n_models * B * in + 255) / 256, 256>>>(
+              g.delta + g.delta_off[l - 1], g.act + g.act_off[l], B * in, n_models, g.delta_stride,
+              g.act_stride);
+          CUDA_CHECK(cudaGetLastError());
+        }
+      }
+      sgd_batched_kernel<<<(n_models * (int)g.param_stride + 255) / 256, 256>>>(
+          g.params, g.grad, (int)g.param_stride, n_models, g.param_stride, cfg.lr);
+      CUDA_CHECK(cudaGetLastError());
+      // loss per model to suma po próbkach batcha (atomicAdd w kernelu)
+      std::vector<float> lhost(n_models);
+      CUDA_CHECK(cudaMemcpy(lhost.data(), g.loss, n_models * sizeof(float), cudaMemcpyDeviceToHost));
+      for (int m = 0; m < n_models; ++m) loss_sum[m] += lhost[m];
+    }
+    // średni loss epoki = suma po wszystkich próbkach / rozmiar zbioru modelu
+    for (int m = 0; m < n_models; ++m) results[m].loss = static_cast<float>(loss_sum[m] / members[m].size());
+    if (cfg.verbose) std::printf("  epoch %3d  loss[0] %.4f\n", epoch + 1, results[0].loss);
+  }
+
+  // Accuracy per model na CPU (referencja) po pobraniu wag.
+  std::vector<float> back((size_t)n_models * g.param_stride);
+  CUDA_CHECK(cudaMemcpy(back.data(), g.params, back.size() * sizeof(float), cudaMemcpyDeviceToHost));
+  for (int m = 0; m < n_models; ++m) {
+    Mlp mlp(dims);
+    std::copy(back.begin() + (size_t)m * g.param_stride, back.begin() + (size_t)(m + 1) * g.param_stride,
+              mlp.params.begin());
+    Workspace ws(mlp, cfg.batch);
+    results[m].train_acc = accuracy(mlp, ws, ds, members[m]);
+    results[m].test_acc = accuracy(mlp, ws, ds, split.test);
+  }
+  return results;
+}
+
 ShadowResult train_shadow_gpu(const Dataset& ds, const Split& split, int model_id,
                               const std::vector<int>& dims, const TrainConfig& cfg, uint64_t seed,
                               GemmImpl impl) {

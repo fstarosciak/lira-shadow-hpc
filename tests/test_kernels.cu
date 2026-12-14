@@ -108,11 +108,33 @@ void test_gemm_variants() {
   }
 }
 
+void test_batched() {
+  // v4: 4 modele naraz na GPU vs po kolei na CPU — te same wagi startowe (RNG per model).
+  const std::vector<int> dims{16, 12, 8};
+  Dataset ds = make_toy_dataset(64, 16, 8, 321);
+  Split split;
+  for (int i = 0; i < 48; ++i) split.pool.push_back(i);
+  for (int i = 48; i < 64; ++i) split.test.push_back(i);
+  TrainConfig cfg;
+  cfg.epochs = 2;
+  cfg.batch = 16;
+  cfg.lr = 0.01f;
+  const int n_models = 4;
+  auto rg = train_shadow_batched_gpu(ds, split, n_models, dims, cfg, 999, GemmImpl::kTiledVec);
+  for (int m = 0; m < n_models; ++m) {
+    ShadowResult rc = train_shadow_cpu(ds, split, m, dims, cfg, 999);
+    CHECK_CLOSE(rg[m].loss, rc.loss, 1e-3);
+    CHECK(std::fabs(rg[m].train_acc - rc.train_acc) < 0.05);
+    CHECK(std::fabs(rg[m].test_acc - rc.test_acc) < 0.05);
+  }
+}
+
 }  // namespace
 
 int main() {
   test_gemm_variants();
   test_forward_backward_step(GemmImpl::kNaive);
   test_forward_backward_step(GemmImpl::kTiledVec);
+  test_batched();
   return finish_tests("test_kernels");
 }

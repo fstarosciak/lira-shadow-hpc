@@ -100,8 +100,9 @@ Każde zadanie = osobny, mały krok, który agent może wziąć samodzielnie. **
   → testy `test_memory` + `test_cuda_memory` (6/6 OK); arena użyta w ścieżce treningu od v4.
 - [x] **T2.3** `v3`: GEMM tiled (64×64×16) → register blocking 4×4 → `float4` → padding. Tabela GFLOP/s: `results/gemm_bench_v3.csv`.
   → nt 1.47→22.6 GFLOP/s (17×), tn 6.6→32.2; pełny trening 0.82 s/model vs 18.4 v0; testy 4/4. `versions/v3/NOTES.md`.
-- [ ] **T2.4** Batched GEMM + ciągły układ wag wielu modeli. Pomiar vs pojedyncze launche.
-- [ ] **T2.5** Fused epilogi (bias+ReLU, softmax+CE+grad).
+- [x] **T2.4** Batched GEMM (`blockIdx.z` = model) + ciągły układ wag `[model][warstwa]` w arenie.
+  → 32 modele × 30 epok: 22.3 s vs 26.3 s v3 (i ~590 s v0); VRAM 2.42 MB/model, budżet ~3480 modeli. `versions/v4/NOTES.md`.
+- [x] **T2.5** Fused epilog bias+ReLU w GEMM (v4, `FUSE=true`). Softmax+CE+grad już fused od v2.
 - [ ] **T2.6** Bit-packing danych wejściowych + kernel pierwszej warstwy na bitach.
 
 ### Faza 3 — DP-SGD
