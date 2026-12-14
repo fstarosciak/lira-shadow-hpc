@@ -9,8 +9,5 @@ data/*
 .DS_Store
 
 # dokumenty robocze — tylko lokalnie
-CLAUDE.md
 NOTES.md
 PROJEKT.md
-chce-zrobic-projekt-na-shimmying-wombat.md
-remote.sh
