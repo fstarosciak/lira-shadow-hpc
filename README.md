@@ -1,47 +1,75 @@
-# lira-shadow-hpc — shadow models (DP-SGD) for LiRA on Purchase-100, hand-written CUDA kernels on GPU
+# lira-shadow-hpc
 
-Plan: [`PROJEKT.md`](PROJEKT.md) · tło i milestone'y: [`chce-zrobic-projekt-na-shimmying-wombat.md`](chce-zrobic-projekt-na-shimmying-wombat.md)
+Training hundreds of small **shadow MLP models with DP-SGD** on a single GPU — the workload
+behind a **LiRA membership-inference attack** on Purchase-100. The ML is only the load: the
+project itself is **HPC** — hand-written CUDA kernels (GEMM, fused epilogues, DP-SGD clipping
+and noising) and deliberate GPU memory management (arena allocator, VRAM budgeting, batched
+multi-model execution, pinned memory + streams).
 
-## Gdzie co się dzieje
+Target hardware: **NVIDIA GTX 1070 (Pascal, sm_61, 8 GB)** + 8-core Ryzen 7 2700, Debian 13,
+CUDA 12.4, g++-13. No cuBLAS/cuDNN/CUTLASS — everything on the compute path is our own kernels;
+cuRAND is used only for DP noise, OpenMP for the CPU side.
 
-Kod edytujemy na Macu, a **budujemy i uruchamiamy wyłącznie na serwerze** (`ssh.fstarosc.pl`).
-Serwer: GTX 1070 (sm_61, 8 GiB), Ryzen 7 2700 (8 rdzeni / 16 wątków), Debian 13,
-CUDA 12.4 + g++-13, bo CUDA 12.4 nie obsługuje domyślnego gcc 14.
-`remote.sh` wysyła kod na serwer, uruchamia polecenie i ściąga `results/` z powrotem.
+## Versions
+
+Each `versions/vN/` is one iteration (`main` + `NOTES.md` with profile → bottleneck → decision →
+result). All GPU versions are validated against the CPU reference (`common/mlp_cpu.cpp`)
+within fp32 tolerance.
+
+| Version | What | Result |
+|---|---|---|
+| `v0` | Sequential CPU MLP training (reference) | loss 4.45 → 0.32, test acc 0.70, 18.4 s/model |
+| `v1` | OpenMP, one model per thread | speedup 5.47 @ 8 threads (`results/scaling_v1.csv`) |
+| `v2` | Naive GPU kernels (1 thread per GEMM element) | matches v0; Nsight timeline in `results/` |
+| `v3` | Tiled GEMM 64×64×16, register blocking 4×4, `float4` | up to 17× faster GEMM (`results/gemm_bench_v3.csv`), 0.82 s/model |
+| `v4` | Batched multi-model GEMM (`blockIdx.z` = model), arena allocator, fused bias+ReLU | 32 models × 30 epochs in 22.3 s |
+| `v5` | DP-SGD: ghost per-sample norms (no materialized per-sample grads), fused clip + Gaussian noise, RDP accountant | σ=1.0 → ε=7.8, acc 0.06; σ=0.5 → ε=32, acc 0.27 |
+| `v6` | CPU+GPU concurrently, pinned memory + 2 streams + double buffering, LiRA scoring (AUC, TPR@0.1%FPR) | LiRA AUC 0.55 with 8 models |
+
+## Build
 
 ```bash
-./remote.sh data/get_data.sh                  # raz: pobiera Purchase-100 na serwer
-./remote.sh test                              # cmake + build + ctest
-./remote.sh ./build/hello                     # GPU, sm_61, wątki OpenMP
-./remote.sh ./build/v0 --models 4 --verbose 1 # sekwencyjny CPU
-./remote.sh ./build/v1 --models 16            # OpenMP
-./remote.sh bench/scaling_cpu.sh              # skalowanie v1 → results/scaling_v1.csv
+cmake -S . -B build        # requires g++-13 and nvcc; targets sm_61
+cmake --build build -j
+ctest --test-dir build --output-on-failure
 ```
 
-Na serwerze projekt leży w `~/obliczenia_superkomputerowe`, a cmake jest zainstalowany przez `pipx`
-w `~/.local/bin`.
+## Run
 
-## Parametry (`--klucz wartość`)
+```bash
+./build/hello                                  # GPU sanity check
+./build/v0 --models 4 --verbose 1              # CPU baseline
+./build/v3 --models 8 --epochs 30              # optimized GPU, one model at a time
+./build/v4 --models 32 --epochs 30             # batched multi-model
+./build/v5 --models 8 --epochs 30 --dp 1 --noise 1.0 --clip 1.0   # DP-SGD + ε
+./build/v6 --models 8 --epochs 30 --gpu-models 4 --lira 1          # CPU+GPU split + LiRA
+./build/v3 --bench 1                           # GEMM GFLOP/s table (BENCH,... CSV lines)
+```
 
-| klucz | domyślnie | znaczenie |
-|---|---|---|
-| `--models` | 4 | liczba modeli shadow |
-| `--hidden` | 256 | warstwy ukryte, np. `512,256` |
-| `--epochs` / `--batch` / `--lr` | 30 / 128 / 0.05 | SGD |
-| `--pool` / `--test` | 20000 / 5000 | pula LiRA (model trenuje na połowie) / zbiór testowy |
-| `--seed` | 42 | ziarno (te same modele w każdej wersji) |
-| `--verbose` | 0 | 1 = loss po każdej epoce (model 0) |
+Common flags: `--models N --hidden 256 --epochs 30 --batch 128 --lr 0.05 --pool 20000
+--test 5000 --seed 42 --verbose 1` (`--dp 1 --noise σ --clip C` for DP-SGD,
+`--gpu-models K` for the CPU/GPU split in v6). The last output line is
+`RESULT,version,models,threads,seconds` for benchmark scripts.
 
-Ostatnia linia wyjścia: `RESULT,wersja,modele,wątki,czas_s` — dla skryptów w `bench/`.
+## Data
 
-## Struktura
+`data/get_data.sh` downloads Purchase-100 (197,324 samples × 600 binary features × 100 classes).
+The loader caches a binary copy next to the CSV; raw data is not committed.
+
+## Layout
 
 ```
-common/     wspólny kod: dataset, MLP na CPU (referencja), RNG, timery, CUDA_CHECK, DeviceBuffer
-versions/   v0, v1, ... — każda wersja: main + NOTES.md (profil → wąskie gardło → decyzja → wynik)
-tests/      testy (ctest), kod wyjścia != 0 przy błędzie
-tools/      hello.cu (sprawdzenie środowiska)
-bench/      skrypty pomiarowe → results/*.csv
-data/       get_data.sh (same dane są tylko na serwerze)
-remote.sh   synchronizacja z serwerem + zdalne uruchamianie
+common/          dataset loader, CPU MLP (reference), RNG, timers, CUDA_CHECK, DeviceBuffer,
+                 GPU kernels + training (mlp_gpu), arena allocator + VRAM budget (memory/), RDP accountant
+versions/v0..v6/ one directory per iteration, each with NOTES.md
+tests/           ctest suites (kernels vs CPU, DP ghost norm, RDP accountant, arena)
+bench/           benchmark scripts → results/*.csv
+tools/           hello.cu (environment check)
+results/         benchmark CSVs (committed), profiler reports (local only)
 ```
+
+## Tests
+
+`ctest` runs 7 suites: dataset parsing, CPU MLP + gradient check, memory budget formulas,
+RDP accountant, CUDA utilities, arena allocator, and GPU kernels vs CPU (GEMM variants,
+full training step, batched multi-model, DP ghost norm, DP training sanity).
