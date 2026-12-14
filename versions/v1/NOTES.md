@@ -31,7 +31,7 @@ Serwer: Ryzen 7 2700 (8 rdzeni / 16 wątków SMT). Ta sama praca dla każdej lic
 | 9–15 | ~15.1 | ~5.5 | 0.61 → 0.37 |
 | 16 | 13.51 | 6.15 | 0.38 |
 
-Rozrzut między powtórzeniami < 4%.
+Rozrzut między powtórzeniami ≤ 5% (max−min względem min; z CSV: 5.0% przy 3 wątkach, 4.8% przy 8).
 
 ## Analiza
 - **1–8 wątków: skalowanie podliniowe (E = 0.68 przy 8)**, choć modele są w pełni niezależne

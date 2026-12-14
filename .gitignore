@@ -1,5 +1,6 @@
 build/
 results/
+!results/*.csv
 data/*
 !data/get_data.sh
 *.nsys-rep

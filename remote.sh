@@ -19,6 +19,7 @@ SSH="ssh -o ClearAllForwardings=yes"
 rsync -az --delete -e "$SSH" \
   --exclude build/ --exclude results/ --exclude '.DS_Store' \
   --exclude 'data/dataset_purchase*' \
+  --exclude '*.nsys-rep' --exclude '*.ncu-rep' --exclude 'perf.data*' \
   ./ "$HOST:$DIR/"
 
 BUILD='cmake -S . -B build && cmake --build build -j'
