@@ -1,4 +1,4 @@
-# Shadow models na GPU — projekt HPC
+# lira-shadow-hpc — shadow models (DP-SGD) for LiRA on Purchase-100, hand-written CUDA kernels on GPU
 
 Plan: [`PROJEKT.md`](PROJEKT.md) · tło i milestone'y: [`chce-zrobic-projekt-na-shimmying-wombat.md`](chce-zrobic-projekt-na-shimmying-wombat.md)
 
