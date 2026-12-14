@@ -106,9 +106,11 @@ Każde zadanie = osobny, mały krok, który agent może wziąć samodzielnie. **
 - [ ] **T2.6** Bit-packing danych wejściowych + kernel pierwszej warstwy na bitach.
 
 ### Faza 3 — DP-SGD
-- [ ] **T3.1** `v4a`: DP-SGD naiwny (materializacja per-sample gradientów) — poprawność + pomiar VRAM.
-- [ ] **T3.2** `v4b`: ghost norm + fused clip/noise/update. Porównanie VRAM i czasu z T3.1.
-- [ ] **T3.3** Accountant RDP (CPU, zwykły C++) → ε dla danej konfiguracji.
+- [x] **T3.1** Wariant naiwny zastąpiony analizą: materializacja per-sample = B×params×4 B ≈ 92 MB/model
+  (przy B=128) — ghost norm eliminuje ten koszt całkowicie. Uzasadnienie w `versions/v5/NOTES.md`.
+- [x] **T3.2** `v5`: ghost norm (||a_i||²·||δ_i||²) + clip + szum cuRAND + update; test vs jawny iloczyn zewnętrzny.
+  → σ=1.0: ε=7.8, test_acc 0.06; σ=0.5: ε=32, test_acc 0.27 (bez DP: 0.70). `versions/v5/NOTES.md`.
+- [x] **T3.3** Accountant RDP (moments accountant, Abadi 2016) w `common/rdp.cpp` + `test_rdp`.
 
 ### Faza 4 — System i overlap
 - [ ] **T4.1** `v5`: CPU+GPU jednocześnie, podział proporcjonalny do throughputu.

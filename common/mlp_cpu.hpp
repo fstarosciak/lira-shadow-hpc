@@ -71,6 +71,10 @@ struct TrainConfig {
   int batch = 128;
   float lr = 0.05f;
   bool verbose = false;  // wypisuj loss po każdej epoce
+  // DP-SGD (v5): clipping per-sample + szum gaussowski. Domyślnie wyłączone (zwykły SGD).
+  bool dp = false;
+  float noise_multiplier = 1.0f;  // σ (krotność clipa C)
+  float clip_norm = 1.0f;         // C
 };
 
 // Mini-batch SGD. Zwraca średni loss z ostatniej epoki.

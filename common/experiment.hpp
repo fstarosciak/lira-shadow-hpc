@@ -33,6 +33,9 @@ inline Experiment parse_experiment(const Args& args) {
   e.train.batch = args.get_int("batch", 128);
   e.train.lr = args.get_float("lr", 0.05f);
   e.train.verbose = args.get_int("verbose", 0) != 0;
+  e.train.dp = args.get_int("dp", 0) != 0;
+  e.train.noise_multiplier = args.get_float("noise", 1.0f);
+  e.train.clip_norm = args.get_float("clip", 1.0f);
   e.seed = static_cast<uint64_t>(args.get_int("seed", 42));
 
   // Walidacja tutaj, a nie w pętli: wyjątek rzucony wewnątrz `omp parallel` kończy program

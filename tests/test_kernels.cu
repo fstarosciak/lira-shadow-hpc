@@ -129,6 +129,86 @@ void test_batched() {
   }
 }
 
+void test_ghost_norm() {
+  // Ghost norm vs jawny iloczyn zewnętrzny per próbka (CPU): g_i^W = a_i ⊗ δ_i,
+  // ||g_i^W||² = Σ_{p,q} (a_p·δ_q)², plus bias ||δ_i||². Per model i próbka.
+  const std::vector<int> dims{4, 3, 2};
+  const int L = 2, B = 3, n_models = 2;
+  std::mt19937_64 rng(55);
+  std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
+
+  size_t act_total = 0, delta_total = 0;
+  std::vector<size_t> act_off(L + 1), delta_off(L);
+  for (int l = 0; l <= L; ++l) {
+    act_off[l] = act_total;
+    act_total += (size_t)B * dims[l];
+  }
+  for (int l = 0; l < L; ++l) {
+    delta_off[l] = delta_total;
+    delta_total += (size_t)B * dims[l + 1];
+  }
+  std::vector<float> act_h((size_t)n_models * act_total), delta_h((size_t)n_models * delta_total);
+  for (auto& v : act_h) v = dist(rng);
+  for (auto& v : delta_h) v = dist(rng);
+
+  DeviceBuffer<float> act_d(act_h.size()), delta_d(delta_h.size());
+  act_d.copy_from_host(act_h.data());
+  delta_d.copy_from_host(delta_h.data());
+  std::vector<const float*> ap(L), dp(L);
+  for (int l = 0; l < L; ++l) {
+    ap[l] = act_d.data() + act_off[l];
+    dp[l] = delta_d.data() + delta_off[l];
+  }
+  DeviceBuffer<const float*> ap_d(L), dp_d(L);
+  DeviceBuffer<int> dims_d(L + 1);
+  ap_d.copy_from_host(ap.data());
+  dp_d.copy_from_host(dp.data());
+  dims_d.copy_from_host(dims.data());
+  DeviceBuffer<float> norm2_d((size_t)n_models * B);
+
+  gpu_ghost_norm2(ap_d.data(), dp_d.data(), dims_d.data(), L, n_models, B, act_total, delta_total,
+                  norm2_d.data());
+  std::vector<float> norm2_h((size_t)n_models * B);
+  norm2_d.copy_to_host(norm2_h.data());
+
+  for (int m = 0; m < n_models; ++m)
+    for (int i = 0; i < B; ++i) {
+      double expect = 0.0;
+      for (int l = 0; l < L; ++l) {
+        const float* a = act_h.data() + (size_t)m * act_total + act_off[l] + (size_t)i * dims[l];
+        const float* d = delta_h.data() + (size_t)m * delta_total + delta_off[l] + (size_t)i * dims[l + 1];
+        // jawny iloczyn zewnętrzny: Σ_{p,q} (a_p d_q)²
+        for (int p = 0; p < dims[l]; ++p)
+          for (int q = 0; q < dims[l + 1]; ++q) expect += (double)(a[p] * d[q]) * (a[p] * d[q]);
+        for (int q = 0; q < dims[l + 1]; ++q) expect += (double)d[q] * d[q];  // bias
+      }
+      CHECK_CLOSE(norm2_h[(size_t)m * B + i], expect, 1e-4);
+    }
+}
+
+void test_dp_training_runs() {
+  // End-to-end sanity: DP-SGD (szum + clip) daje skończony loss i wyniki inne niż bez DP.
+  const std::vector<int> dims{16, 12, 8};
+  Dataset ds = make_toy_dataset(64, 16, 8, 321);
+  Split split;
+  for (int i = 0; i < 48; ++i) split.pool.push_back(i);
+  for (int i = 48; i < 64; ++i) split.test.push_back(i);
+  TrainConfig cfg;
+  cfg.epochs = 2;
+  cfg.batch = 16;
+  cfg.lr = 0.05f;
+  auto plain = train_shadow_batched_gpu(ds, split, 2, dims, cfg, 999, GemmImpl::kTiledVec);
+  cfg.dp = true;
+  cfg.noise_multiplier = 1.0f;
+  cfg.clip_norm = 0.5f;
+  auto dp = train_shadow_batched_gpu(ds, split, 2, dims, cfg, 999, GemmImpl::kTiledVec);
+  for (int m = 0; m < 2; ++m) {
+    CHECK(std::isfinite(dp[m].loss));
+    CHECK(dp[m].loss != plain[m].loss);  // szum faktycznie zmienia wynik
+    CHECK(dp[m].train_acc >= 0.0 && dp[m].train_acc <= 1.0);
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -136,5 +216,7 @@ int main() {
   test_forward_backward_step(GemmImpl::kNaive);
   test_forward_backward_step(GemmImpl::kTiledVec);
   test_batched();
+  test_ghost_norm();
+  test_dp_training_runs();
   return finish_tests("test_kernels");
 }

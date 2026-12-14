@@ -72,6 +72,12 @@ struct BatchedGpuModels {
   float* delta = nullptr;
   int32_t* labels = nullptr;  // [n_models][max_batch]
   float* loss = nullptr;      // [n_models]
+  // bufory DP-SGD (v5)
+  float* norm2 = nullptr;     // [n_models][max_batch] — ||g_i||² per próbka
+  float* clip = nullptr;      // [n_models][max_batch] — c_i
+  const float** act_ptrs = nullptr;    // [L] wskaźniki device (do kernela norm)
+  const float** delta_ptrs = nullptr;  // [L]
+  int* dims_dev = nullptr;             // [L+1]
 };
 
 BatchedGpuModels batched_gpu_create(const Mlp& proto, int n_models, int max_batch, Arena& arena);
@@ -81,3 +87,9 @@ std::vector<ShadowResult> train_shadow_batched_gpu(const Dataset& ds, const Spli
                                                    int n_models, const std::vector<int>& dims,
                                                    const TrainConfig& cfg, uint64_t seed,
                                                    GemmImpl impl);
+
+// Ghost norm (DP-SGD): norm2[m*B+i] = ||g_i||² = Σ_l (||a_i^l||²·||δ_i^l||² + ||δ_i^l||²).
+// Eksponowane dla testów (test_kernels porównuje z jawnym iloczynem zewnętrznym na CPU).
+void gpu_ghost_norm2(const float* const* act_ptrs, const float* const* delta_ptrs,
+                     const int* dims_dev, int L, int n_models, int B, size_t act_stride,
+                     size_t delta_stride, float* norm2);

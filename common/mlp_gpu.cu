@@ -8,6 +8,8 @@
 #include <cstdio>
 #include <stdexcept>
 
+#include <curand_kernel.h>
+
 #include "cuda_check.cuh"
 #include "gpu_timer.cuh"
 #include "rng.hpp"
@@ -661,6 +663,80 @@ __global__ void sgd_batched_kernel(float* params, const float* grad, int n, int 
   params[base + i] -= lr * grad[base + i];
 }
 
+// ---------- DP-SGD (v5, T3.2: ghost norm + fused clip/noise) ----------
+// Per-sample norma gradientu BEZ materializacji per-sample gradientów ("ghost norm"):
+// dla warstwy gęstej g_i = a_i ⊗ δ_i (iloczyn zewnętrzny), więc
+//   ||g_i^W||² = ||a_i||² · ||δ_i||²,   ||g_i^b||² = ||δ_i||².
+// Norma całkowita = suma po warstwach. Jeden blok na (model, próbkę).
+
+__global__ void per_sample_norm2_kernel(const float* const* act_ptrs, const float* const* delta_ptrs,
+                                        const int* dims, int L, int B, size_t act_stride,
+                                        size_t delta_stride, float* norm2) {
+  extern __shared__ float red[];  // [2 * blockDim.x]
+  const int i = blockIdx.x;  // próbka
+  const int m = blockIdx.y;  // model
+  if (i >= B) return;
+  float total = 0.0f;
+  for (int l = 0; l < L; ++l) {
+    const float* a = act_ptrs[l] + (size_t)m * act_stride + (size_t)i * dims[l];
+    const float* d = delta_ptrs[l] + (size_t)m * delta_stride + (size_t)i * dims[l + 1];
+    float sa = 0.0f, sd = 0.0f;
+    for (int j = threadIdx.x; j < dims[l]; j += blockDim.x) sa += a[j] * a[j];
+    for (int j = threadIdx.x; j < dims[l + 1]; j += blockDim.x) sd += d[j] * d[j];
+    red[threadIdx.x] = sa;
+    red[blockDim.x + threadIdx.x] = sd;
+    __syncthreads();
+    for (int off = blockDim.x / 2; off > 0; off >>= 1) {
+      if (threadIdx.x < off) {
+        red[threadIdx.x] += red[threadIdx.x + off];
+        red[blockDim.x + threadIdx.x] += red[blockDim.x + threadIdx.x + off];
+      }
+      __syncthreads();
+    }
+    total += red[0] * red[blockDim.x] + red[blockDim.x];  // ||a||²·||δ||² + ||δ||²
+    __syncthreads();
+  }
+  if (threadIdx.x == 0) norm2[(size_t)m * B + i] = total;
+}
+
+// Współczynnik clippingu: c_i = min(1, C / ||g_i||).
+__global__ void clip_factor_kernel(const float* norm2, float* clip, int n, float C) {
+  const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+  if (idx >= n) return;
+  const float nrm = sqrtf(norm2[idx]);
+  clip[idx] = (nrm > 0.0f) ? fminf(1.0f, C / nrm) : 1.0f;
+}
+
+// Skalowanie δ_i przez c_i (per warstwa, per model).
+__global__ void scale_delta_kernel(float* delta, const float* clip, int B, int out, int n_models,
+                                   size_t delta_stride) {
+  const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+  const int per_model = B * out;
+  if (idx >= n_models * per_model) return;
+  const int m = idx / per_model;
+  const int rem = idx % per_model;
+  const int i = rem / out;
+  delta[(size_t)m * delta_stride + rem] *= clip[(size_t)m * B + i];
+}
+
+// Szum gaussowski N(0, (σC)²) do gradientu — stan Philox per wątek (cuRAND, dozwolone).
+__global__ void add_noise_kernel(float* grad, int n, int n_models, float sigma_c,
+                                 unsigned long long seed) {
+  const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+  if (idx >= n_models * n) return;
+  curandStatePhilox4_32_10_t st;
+  curand_init(seed, idx, 0, &st);
+  grad[idx] += sigma_c * curand_normal(&st);
+}
+
+void gpu_ghost_norm2(const float* const* act_ptrs, const float* const* delta_ptrs,
+                     const int* dims_dev, int L, int n_models, int B, size_t act_stride,
+                     size_t delta_stride, float* norm2) {
+  per_sample_norm2_kernel<<<dim3(B, n_models), 128, 2 * 128 * sizeof(float)>>>(
+      act_ptrs, delta_ptrs, dims_dev, L, B, act_stride, delta_stride, norm2);
+  CUDA_CHECK(cudaGetLastError());
+}
+
 // ---------- BatchedGpuModels + trening wielu modeli naraz ----------
 
 BatchedGpuModels batched_gpu_create(const Mlp& proto, int n_models, int max_batch, Arena& arena) {
@@ -692,6 +768,21 @@ BatchedGpuModels batched_gpu_create(const Mlp& proto, int n_models, int max_batc
   g.delta = arena.alloc<float>((size_t)n_models * delta_total);
   g.labels = arena.alloc<int32_t>((size_t)n_models * max_batch);
   g.loss = arena.alloc<float>(n_models);
+  g.norm2 = arena.alloc<float>((size_t)n_models * max_batch);
+  g.clip = arena.alloc<float>((size_t)n_models * max_batch);
+
+  // Tablice wskaźników i wymiarów na device (do kernela per-sample norm) — małe, w arenie.
+  std::vector<const float*> ap(L), dp(L);
+  for (int l = 0; l < L; ++l) {
+    ap[l] = g.act + g.act_off[l];
+    dp[l] = g.delta + g.delta_off[l];
+  }
+  g.act_ptrs = arena.alloc<const float*>(L);
+  g.delta_ptrs = arena.alloc<const float*>(L);
+  g.dims_dev = arena.alloc<int>(L + 1);
+  CUDA_CHECK(cudaMemcpy(g.act_ptrs, ap.data(), L * sizeof(const float*), cudaMemcpyHostToDevice));
+  CUDA_CHECK(cudaMemcpy(g.delta_ptrs, dp.data(), L * sizeof(const float*), cudaMemcpyHostToDevice));
+  CUDA_CHECK(cudaMemcpy(g.dims_dev, proto.dims.data(), (L + 1) * sizeof(int), cudaMemcpyHostToDevice));
   return g;
 }
 
@@ -729,8 +820,8 @@ std::vector<ShadowResult> train_shadow_batched_gpu(const Dataset& ds, const Spli
   }();
   const size_t arena_bytes =
       (size_t)n_models * (2 * proto.params.size() * sizeof(float) + (act_total + delta_total) * sizeof(float) +
-                          (size_t)cfg.batch * (F * sizeof(float) + sizeof(int32_t))) +
-      n_models * sizeof(float);
+                          (size_t)cfg.batch * (F * sizeof(float) + sizeof(int32_t) + 2 * sizeof(float))) +
+      n_models * sizeof(float) + 2 * L * sizeof(void*) + (L + 1) * sizeof(int) + 256 * 8;  // +margines na wyrównanie areny
   Arena arena(arena_bytes);
   BatchedGpuModels g = batched_gpu_create(proto, n_models, cfg.batch, arena);
   CUDA_CHECK(cudaMemcpy(g.params, host_params.data(), host_params.size() * sizeof(float),
@@ -768,6 +859,23 @@ std::vector<ShadowResult> train_shadow_batched_gpu(const Dataset& ds, const Spli
           g.act + g.act_off[L], g.labels, g.delta + g.delta_off[L - 1], g.loss, B, C,
           g.act_stride, cfg.batch, g.delta_stride);
       CUDA_CHECK(cudaGetLastError());
+
+      // DP-SGD (v5): ghost norm → clip → skalowanie δ (przed backward)
+      if (cfg.dp) {
+        per_sample_norm2_kernel<<<dim3(B, n_models), 128, 2 * 128 * sizeof(float)>>>(
+            g.act_ptrs, g.delta_ptrs, g.dims_dev, L, B, g.act_stride, g.delta_stride, g.norm2);
+        CUDA_CHECK(cudaGetLastError());
+        clip_factor_kernel<<<(n_models * B + 255) / 256, 256>>>(g.norm2, g.clip, n_models * B,
+                                                               cfg.clip_norm);
+        CUDA_CHECK(cudaGetLastError());
+        for (int l = 0; l < L; ++l) {
+          const int out = dims[l + 1];
+          scale_delta_kernel<<<(n_models * B * out + 255) / 256, 256>>>(
+              g.delta + g.delta_off[l], g.clip, B, out, n_models, g.delta_stride);
+          CUDA_CHECK(cudaGetLastError());
+        }
+      }
+
       // backward
       for (int l = L - 1; l >= 0; --l) {
         const int in = dims[l], out = dims[l + 1];
@@ -789,6 +897,14 @@ std::vector<ShadowResult> train_shadow_batched_gpu(const Dataset& ds, const Spli
               g.act_stride);
           CUDA_CHECK(cudaGetLastError());
         }
+      }
+      // DP-SGD: szum na gradzie (przed update). Grad to ŚREDNIA po batchu (delta ma /B),
+      // więc szum na średnią to σC/B — stąd dzielenie przez B.
+      if (cfg.dp) {
+        add_noise_kernel<<<(n_models * (int)g.param_stride + 255) / 256, 256>>>(
+            g.grad, (int)g.param_stride, n_models, cfg.noise_multiplier * cfg.clip_norm / B,
+            seed ^ 0x9e3779b97f4a7c15ULL);
+        CUDA_CHECK(cudaGetLastError());
       }
       sgd_batched_kernel<<<(n_models * (int)g.param_stride + 255) / 256, 256>>>(
           g.params, g.grad, (int)g.param_stride, n_models, g.param_stride, cfg.lr);

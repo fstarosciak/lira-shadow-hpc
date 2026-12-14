@@ -23,13 +23,13 @@ add_compile_options("$<$<COMPILE_LANGUAGE:CUDA>:-lineinfo>")
 find_package(OpenMP REQUIRED)
 
 # ---------- wspólny kod CPU ----------
-add_library(common STATIC common/dataset.cpp common/mlp_cpu.cpp)
+add_library(common STATIC common/dataset.cpp common/mlp_cpu.cpp common/rdp.cpp)
 target_include_directories(common PUBLIC common)
 
 # ---------- wspólny kod GPU ----------
 add_library(common_gpu STATIC common/mlp_gpu.cu common/memory/vram.cu)
 target_include_directories(common_gpu PUBLIC common)
-target_link_libraries(common_gpu PUBLIC common)
+target_link_libraries(common_gpu PUBLIC common curand)
 
 # ---------- wersje ----------
 add_executable(v0 versions/v0/main.cpp)
@@ -47,6 +47,9 @@ target_link_libraries(v3 PRIVATE common common_gpu)
 add_executable(v4 versions/v4/main.cu)
 target_link_libraries(v4 PRIVATE common common_gpu)
 
+add_executable(v5 versions/v5/main.cu)
+target_link_libraries(v5 PRIVATE common common_gpu)
+
 # ---------- narzędzia ----------
 add_executable(hello tools/hello.cu)
 target_include_directories(hello PRIVATE common)
@@ -57,7 +60,7 @@ target_link_libraries(hello PRIVATE OpenMP::OpenMP_CXX)
 
 # ---------- testy (ctest) ----------
 enable_testing()
-foreach(t test_dataset test_mlp_cpu test_memory)
+foreach(t test_dataset test_mlp_cpu test_memory test_rdp)
   add_executable(${t} tests/${t}.cpp)
   target_link_libraries(${t} PRIVATE common)
   add_test(NAME ${t} COMMAND ${t})
