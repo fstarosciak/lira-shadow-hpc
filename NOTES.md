@@ -9,15 +9,15 @@ Stan na 2026-11-13 (ostatnie zmiany w plikach: 2026-11-01). Plan: `PROJEKT.md`, 
 |---|---|---|
 | 0 — Infrastruktura | T0.1 hello, T0.2 CMake + `common/` CUDA, T0.3 loader | **zrobione** |
 | 1 — Baseline CPU | T1.1 `v0`, T1.2 `v1` (OpenMP) | **zrobione**; brakuje profilu `perf` (TODO w NOTES) |
-| 2 — GPU i pamięć (rdzeń projektu) | T2.1–T2.6 | **nie rozpoczęte** |
-| 3 — DP-SGD | T3.1–T3.3 | nie rozpoczęte |
-| 4 — System i overlap | T4.1–T4.3 | nie rozpoczęte |
+| 2 — GPU i pamięć (rdzeń projektu) | T2.1–T2.5, T2.6 bit-packing | **zrobione oprócz T2.6** (v2 naiwny, v3 tiled GEMM, arena+budżet VRAM, v4 batched+fused) |
+| 3 — DP-SGD | T3.1–T3.3 | **zrobione** (v5: ghost norm + clip + szum + RDP accountant; T3.1 zastąpiony analizą) |
+| 4 — System i overlap | T4.1–T4.3 | **zrobione** (v6: CPU+GPU naraz, pinned+streamy, LiRA AUC) |
 | 5 — Badania (M4) | T5.1–T5.2 | nie rozpoczęte (jest tylko `bench/scaling_cpu.sh`) |
 
-Mamy porządny fundament: referencyjny MLP na CPU (sprawdzony testami), deterministyczne
-losowanie, wersja OpenMP i pomiar skalowania. **Nie ma jeszcze ani jednego kernela obliczeniowego na
-GPU**, a to jest główna część oceny (GEMM, pamięć, DP-SGD). Na M3 (zajęcia 9) potrzebne są wersje
-v0–v6, czyli zostało 5 wersji, w tym wszystkie GPU.
+**M3 (implementacja, zajęcia 9) gotowe:** v0–v6, każda w `versions/vN/` z NOTES.md
+(profil → wąskie gardło → decyzja → wynik), testy 7/7 vs referencja CPU, commity w git.
+Wyniki v2–v6 zgodne z v0 w tolerancji fp32. `results/gemm_bench_v3.csv` = tabela GFLOP/s.
+Do M3 zostało: poprawić `remote.sh` (zrobione), `git init` (zrobione).
 
 ## 2. Co zostało zrobione i jak to działa
 
