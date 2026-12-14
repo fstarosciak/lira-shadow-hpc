@@ -26,12 +26,20 @@ find_package(OpenMP REQUIRED)
 add_library(common STATIC common/dataset.cpp common/mlp_cpu.cpp)
 target_include_directories(common PUBLIC common)
 
+# ---------- wspólny kod GPU ----------
+add_library(common_gpu STATIC common/mlp_gpu.cu)
+target_include_directories(common_gpu PUBLIC common)
+target_link_libraries(common_gpu PUBLIC common)
+
 # ---------- wersje ----------
 add_executable(v0 versions/v0/main.cpp)
 target_link_libraries(v0 PRIVATE common)
 
 add_executable(v1 versions/v1/main.cpp)
 target_link_libraries(v1 PRIVATE common OpenMP::OpenMP_CXX)
+
+add_executable(v2 versions/v2/main.cu)
+target_link_libraries(v2 PRIVATE common common_gpu)
 
 # ---------- narzędzia ----------
 add_executable(hello tools/hello.cu)
@@ -52,3 +60,7 @@ endforeach()
 add_executable(test_cuda_common tests/test_cuda_common.cu)
 target_include_directories(test_cuda_common PRIVATE common)
 add_test(NAME test_cuda_common COMMAND test_cuda_common)
+
+add_executable(test_kernels tests/test_kernels.cu)
+target_link_libraries(test_kernels PRIVATE common common_gpu)
+add_test(NAME test_kernels COMMAND test_kernels)

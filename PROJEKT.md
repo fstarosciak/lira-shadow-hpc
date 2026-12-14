@@ -94,7 +94,8 @@ Każde zadanie = osobny, mały krok, który agent może wziąć samodzielnie. **
   Szczegóły i analiza: `versions/v1/NOTES.md`.
 
 ### Faza 2 — GPU i pamięć (rdzeń projektu)
-- [ ] **T2.1** `v2`: naiwny GPU (naiwny GEMM, `cudaMalloc` gdzie popadnie). Profil Nsight → zapisany jako punkt odniesienia.
+- [x] **T2.1** `v2`: naiwny GPU (naiwny GEMM, `cudaMalloc` przez `DeviceBuffer`). Profil: `results/v2_naive.qdstrm` (nsys; ncu niedostępny — ERR_NVGPUCTRPERM), per-kernel czasy w benchu v3.
+  → wyniki = v0 w tolerancji fp32 (test `test_kernels` 4/4), 0.58–0.77 s/model/epoka vs 0.72 CPU; wąskie gardło = naiwny GEMM + sync memcpy. `versions/v2/NOTES.md`.
 - [ ] **T2.2** Arena allocator + raport VRAM + moduł budżetu pamięci. Usunięcie alokacji z pętli.
 - [ ] **T2.3** `v3`: GEMM tiled → register blocking → `float4` → padding. Tabela GFLOP/s dla każdego kroku.
 - [ ] **T2.4** Batched GEMM + ciągły układ wag wielu modeli. Pomiar vs pojedyncze launche.
