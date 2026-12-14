@@ -33,7 +33,7 @@ Dataset make_toy_dataset(int n, int features, int classes, uint64_t seed) {
   return ds;
 }
 
-void test_forward_backward_step() {
+void test_forward_backward_step(GemmImpl impl) {
   // Mały model, 2 epoki, mały lr — wynik GPU i CPU powinny być bliskie (inna kolejność
   // akumulacji w GEMM daje małe różnice rzędu epsilon, które nie kumulują się mocno).
   const std::vector<int> dims{16, 12, 7};
@@ -48,7 +48,7 @@ void test_forward_backward_step() {
   cfg.lr = 0.01f;
 
   ShadowResult rc = train_shadow_cpu(ds, split, 0, dims, cfg, 999);
-  ShadowResult rg = train_shadow_gpu(ds, split, 0, dims, cfg, 999, GemmImpl::kNaive);
+  ShadowResult rg = train_shadow_gpu(ds, split, 0, dims, cfg, 999, impl);
 
   CHECK_CLOSE(rg.loss, rc.loss, 1e-3);
   CHECK(std::fabs(rg.train_acc - rc.train_acc) < 0.05);
@@ -64,16 +64,55 @@ void test_forward_backward_step() {
   GpuModel g = gpu_model_create(mlp_gpu_h, cfg.batch);
   gpu_model_upload(g, mlp_gpu_h);
   std::vector<int> members = member_indices(split.pool, 0, 999);
-  gpu_train_model(g, ds, members, cfg, rng2, GemmImpl::kNaive);
+  gpu_train_model(g, ds, members, cfg, rng2, impl);
   train_model(mlp_cpu, ws, ds, members, cfg, rng1);
   gpu_model_download(g, mlp_gpu_h);
   for (size_t i = 0; i < mlp_cpu.params.size(); ++i)
     CHECK_CLOSE(mlp_gpu_h.params[i], mlp_cpu.params[i], 1e-3);
 }
 
+void test_gemm_variants() {
+  // Losowe macierze, rozmiary celowo raz podzielne przez 4 (ścieżka float4),
+  // raz nieparzyste (ścieżka scalar z guardami) — obie muszą dać wynik jak CPU.
+  struct Shape { int M, N, K; };
+  const Shape shapes[] = {{128, 256, 600}, {37, 53, 29}, {16, 100, 256}, {128, 600, 128}};
+  const GemmImpl impls[] = {GemmImpl::kTiled, GemmImpl::kTiledVec, GemmImpl::kNaive};
+  std::mt19937_64 rng(7);
+  std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
+  for (const Shape& s : shapes) {
+    std::vector<float> a((size_t)s.M * s.K), b((size_t)s.K * s.N), c_gpu((size_t)s.M * s.N),
+        c_ref((size_t)s.M * s.N);
+    for (auto& v : a) v = dist(rng);
+    for (auto& v : b) v = dist(rng);
+    DeviceBuffer<float> da(a.size()), db(b.size()), dc(c_gpu.size());
+    da.copy_from_host(a.data());
+    db.copy_from_host(b.data());
+    for (GemmImpl impl : impls) {
+      const char* name = impl == GemmImpl::kNaive ? "naive" : (impl == GemmImpl::kTiled ? "tiled" : "tiledvec");
+      gemm_nn_gpu(s.M, s.N, s.K, da.data(), db.data(), dc.data(), impl);
+      dc.copy_to_host(c_gpu.data());
+      gemm_nn(s.M, s.N, s.K, a.data(), b.data(), c_ref.data());
+      for (size_t i = 0; i < c_gpu.size(); ++i) CHECK_CLOSE(c_gpu[i], c_ref[i], 1e-4);
+      // tn: A[K,M], wynik ten sam co nn przy transponowanym A
+      gemm_tn_gpu(s.M, s.N, s.K, da.data(), db.data(), dc.data(), impl);
+      dc.copy_to_host(c_gpu.data());
+      gemm_tn(s.M, s.N, s.K, a.data(), b.data(), c_ref.data());
+      for (size_t i = 0; i < c_gpu.size(); ++i) CHECK_CLOSE(c_gpu[i], c_ref[i], 1e-4);
+      // nt: B[N,K]
+      gemm_nt_gpu(s.M, s.N, s.K, da.data(), db.data(), dc.data(), impl);
+      dc.copy_to_host(c_gpu.data());
+      gemm_nt(s.M, s.N, s.K, a.data(), b.data(), c_ref.data());
+      for (size_t i = 0; i < c_gpu.size(); ++i) CHECK_CLOSE(c_gpu[i], c_ref[i], 1e-4);
+      (void)name;
+    }
+  }
+}
+
 }  // namespace
 
 int main() {
-  test_forward_backward_step();
+  test_gemm_variants();
+  test_forward_backward_step(GemmImpl::kNaive);
+  test_forward_backward_step(GemmImpl::kTiledVec);
   return finish_tests("test_kernels");
 }

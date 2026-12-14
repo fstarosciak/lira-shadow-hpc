@@ -41,6 +41,9 @@ target_link_libraries(v1 PRIVATE common OpenMP::OpenMP_CXX)
 add_executable(v2 versions/v2/main.cu)
 target_link_libraries(v2 PRIVATE common common_gpu)
 
+add_executable(v3 versions/v3/main.cu)
+target_link_libraries(v3 PRIVATE common common_gpu)
+
 # ---------- narzędzia ----------
 add_executable(hello tools/hello.cu)
 target_include_directories(hello PRIVATE common)

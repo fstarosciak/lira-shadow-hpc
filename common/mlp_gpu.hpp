@@ -36,9 +36,19 @@ void gpu_model_upload(GpuModel& g, const Mlp& host);   // params host → device
 void gpu_model_download(const GpuModel& g, Mlp& host);  // params device → host
 
 // Mirror train_model z mlp_cpu.cpp: mini-batch SGD na GPU. Zwraca średni loss z ostatniej epoki.
-// impl wybiera wariant kerneli GEMM (v2: kNaive).
+// impl wybiera wariant kerneli GEMM (v2: kNaive, v3: kTiled/kTiledVec).
 float gpu_train_model(GpuModel& g, const Dataset& ds, std::vector<int> train_idx,
                       const TrainConfig& cfg, std::mt19937_64& rng, GemmImpl impl);
+
+// Pojedyncze GEMM na GPU (konwencje jak w mlp_cpu.cpp). Eksponowane, żeby testować
+// i benchmarkować kernele bezpośrednio.
+void gemm_nn_gpu(int M, int N, int K, const float* A, const float* B, float* C, GemmImpl impl);
+void gemm_tn_gpu(int M, int N, int K, const float* A, const float* B, float* C, GemmImpl impl);
+void gemm_nt_gpu(int M, int N, int K, const float* A, const float* B, float* C, GemmImpl impl);
+
+// Pomiar GFLOP/s dla wariantu GEMM ('n'=nn, 't'=tn, 'n'->nt jako 'x') na losowych danych.
+// Zwraca GFLOP/s (2*M*N*K / czas). reps = liczba powtórzeń po rozgrzewce.
+double bench_gemm_gpu(char variant, GemmImpl impl, int M, int N, int K, int reps);
 
 // Mirror train_shadow_cpu: pełny eksperyment dla jednego modelu shadow (GPU).
 ShadowResult train_shadow_gpu(const Dataset& ds, const Split& split, int model_id,

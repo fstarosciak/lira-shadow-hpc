@@ -97,7 +97,8 @@ Każde zadanie = osobny, mały krok, który agent może wziąć samodzielnie. **
 - [x] **T2.1** `v2`: naiwny GPU (naiwny GEMM, `cudaMalloc` przez `DeviceBuffer`). Profil: `results/v2_naive.qdstrm` (nsys; ncu niedostępny — ERR_NVGPUCTRPERM), per-kernel czasy w benchu v3.
   → wyniki = v0 w tolerancji fp32 (test `test_kernels` 4/4), 0.58–0.77 s/model/epoka vs 0.72 CPU; wąskie gardło = naiwny GEMM + sync memcpy. `versions/v2/NOTES.md`.
 - [ ] **T2.2** Arena allocator + raport VRAM + moduł budżetu pamięci. Usunięcie alokacji z pętli.
-- [ ] **T2.3** `v3`: GEMM tiled → register blocking → `float4` → padding. Tabela GFLOP/s dla każdego kroku.
+- [x] **T2.3** `v3`: GEMM tiled (64×64×16) → register blocking 4×4 → `float4` → padding. Tabela GFLOP/s: `results/gemm_bench_v3.csv`.
+  → nt 1.47→22.6 GFLOP/s (17×), tn 6.6→32.2; pełny trening 0.82 s/model vs 18.4 v0; testy 4/4. `versions/v3/NOTES.md`.
 - [ ] **T2.4** Batched GEMM + ciągły układ wag wielu modeli. Pomiar vs pojedyncze launche.
 - [ ] **T2.5** Fused epilogi (bias+ReLU, softmax+CE+grad).
 - [ ] **T2.6** Bit-packing danych wejściowych + kernel pierwszej warstwy na bitach.

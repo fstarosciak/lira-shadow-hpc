@@ -9,7 +9,13 @@
 #include <stdexcept>
 
 #include "cuda_check.cuh"
+#include "gpu_timer.cuh"
 #include "rng.hpp"
+
+// Launchery GEMM są definiowane niżej (po kernelach) — forward deklaracje dla forward/backward.
+void gemm_nn_gpu(int M, int N, int K, const float* A, const float* B, float* C, GemmImpl impl);
+void gemm_tn_gpu(int M, int N, int K, const float* A, const float* B, float* C, GemmImpl impl);
+void gemm_nt_gpu(int M, int N, int K, const float* A, const float* B, float* C, GemmImpl impl);
 
 namespace {
 
@@ -127,29 +133,203 @@ __global__ void sgd_kernel(float* params, const float* grad, int n, float lr) {
   if (i < n) params[i] -= lr * grad[i];
 }
 
-// ---------- launchery ----------
+// ---------- kafelkowany GEMM (v3) ----------
+// C[M,N] = op(A)[M,K] · op(B)[K,N]; TA: A[K,M], TB: B[N,K] (oba row-major).
+// Kafelek 64x64, TK=16, wątek liczy mikro-kafelek 4x4 (register blocking) → blok 256 wątków.
+// Shared memory z paddingiem +1 przeciw bank conflicts. VEC: float4 global→shared,
+// wymaga podzielności wymiaru "ciągłego" przez 4 (sprawdzane na hoście, inaczej scalar).
+template <bool TA, bool TB, bool VEC>
+__global__ void gemm_tiled_kernel(int M, int N, int K, const float* A, const float* B, float* C) {
+  constexpr int TM = 64, TN = 64, TK = 16, RM = 4, RN = 4;
+  __shared__ float As[TM][TK + 1];
+  __shared__ float Bs[TK][TN + 1];
+  const int tx = threadIdx.x % (TN / RN);  // 0..15
+  const int ty = threadIdx.x / (TN / RN);  // 0..15
+  const int i0 = blockIdx.y * TM;
+  const int j0 = blockIdx.x * TN;
+  float acc[RM][RN];
+#pragma unroll
+  for (int r = 0; r < RM; ++r)
+    for (int s = 0; s < RN; ++s) acc[r][s] = 0.0f;
+
+  const int l = threadIdx.x;  // 0..255
+  // Każdy wątek ładuje 4 elementy kafelka A i 4 kafelka B (1024 = 256*4).
+  // Mapowanie zależy od tego, który wymiar A/B jest ciągły w pamięci (TA/TB),
+  // bo tylko wtedy float4 ma sens.
+  for (int k0 = 0; k0 < K; k0 += TK) {
+    if constexpr (!TA) {
+      // A[M,K]: wiersz r_a, 4 kolejne k
+      const int r_a = l / 4, c_a = (l % 4) * 4;
+      if constexpr (VEC) {
+        if (i0 + r_a < M && k0 + c_a + 3 < K) {
+          const float4 v = *reinterpret_cast<const float4*>(A + (size_t)(i0 + r_a) * K + k0 + c_a);
+          As[r_a][c_a] = v.x; As[r_a][c_a + 1] = v.y; As[r_a][c_a + 2] = v.z; As[r_a][c_a + 3] = v.w;
+        } else {
+          for (int t = 0; t < 4; ++t)
+            As[r_a][c_a + t] = (i0 + r_a < M && k0 + c_a + t < K) ? A[(size_t)(i0 + r_a) * K + k0 + c_a + t] : 0.0f;
+        }
+      } else {
+        for (int t = 0; t < 4; ++t)
+          As[r_a][c_a + t] = (i0 + r_a < M && k0 + c_a + t < K) ? A[(size_t)(i0 + r_a) * K + k0 + c_a + t] : 0.0f;
+      }
+    } else {
+      // A[K,M] (transponowane): op(A)[i][k] = A[k*M+i]; 4 kolejne i dla ustalonego k
+      const int k_a = l / 16, i_a = (l % 16) * 4;
+      if constexpr (VEC) {
+        if (k0 + k_a < K && i0 + i_a + 3 < M) {
+          const float4 v = *reinterpret_cast<const float4*>(A + (size_t)(k0 + k_a) * M + i0 + i_a);
+          As[i_a][k_a] = v.x; As[i_a + 1][k_a] = v.y; As[i_a + 2][k_a] = v.z; As[i_a + 3][k_a] = v.w;
+        } else {
+          for (int t = 0; t < 4; ++t)
+            As[i_a + t][k_a] = (k0 + k_a < K && i0 + i_a + t < M) ? A[(size_t)(k0 + k_a) * M + i0 + i_a + t] : 0.0f;
+        }
+      } else {
+        for (int t = 0; t < 4; ++t)
+          As[i_a + t][k_a] = (k0 + k_a < K && i0 + i_a + t < M) ? A[(size_t)(k0 + k_a) * M + i0 + i_a + t] : 0.0f;
+      }
+    }
+    if constexpr (!TB) {
+      // B[K,N]: wiersz k_b, 4 kolejne j
+      const int k_b = l / 16, j_b = (l % 16) * 4;
+      if constexpr (VEC) {
+        if (k0 + k_b < K && j0 + j_b + 3 < N) {
+          const float4 v = *reinterpret_cast<const float4*>(B + (size_t)(k0 + k_b) * N + j0 + j_b);
+          Bs[k_b][j_b] = v.x; Bs[k_b][j_b + 1] = v.y; Bs[k_b][j_b + 2] = v.z; Bs[k_b][j_b + 3] = v.w;
+        } else {
+          for (int t = 0; t < 4; ++t)
+            Bs[k_b][j_b + t] = (k0 + k_b < K && j0 + j_b + t < N) ? B[(size_t)(k0 + k_b) * N + j0 + j_b + t] : 0.0f;
+        }
+      } else {
+        for (int t = 0; t < 4; ++t)
+          Bs[k_b][j_b + t] = (k0 + k_b < K && j0 + j_b + t < N) ? B[(size_t)(k0 + k_b) * N + j0 + j_b + t] : 0.0f;
+      }
+    } else {
+      // B[N,K] (transponowane): op(B)[k][j] = B[j*K+k]; 4 kolejne k dla ustalonego j
+      const int j_b = l / 4, k_b = (l % 4) * 4;
+      if constexpr (VEC) {
+        if (j0 + j_b < N && k0 + k_b + 3 < K) {
+          const float4 v = *reinterpret_cast<const float4*>(B + (size_t)(j0 + j_b) * K + k0 + k_b);
+          Bs[k_b][j_b] = v.x; Bs[k_b + 1][j_b] = v.y; Bs[k_b + 2][j_b] = v.z; Bs[k_b + 3][j_b] = v.w;
+        } else {
+          for (int t = 0; t < 4; ++t)
+            Bs[k_b + t][j_b] = (j0 + j_b < N && k0 + k_b + t < K) ? B[(size_t)(j0 + j_b) * K + k0 + k_b + t] : 0.0f;
+        }
+      } else {
+        for (int t = 0; t < 4; ++t)
+          Bs[k_b + t][j_b] = (j0 + j_b < N && k0 + k_b + t < K) ? B[(size_t)(j0 + j_b) * K + k0 + k_b + t] : 0.0f;
+      }
+    }
+    __syncthreads();
+#pragma unroll
+    for (int k = 0; k < TK; ++k) {
+      float a[RM], b[RN];
+#pragma unroll
+      for (int r = 0; r < RM; ++r) a[r] = As[ty * RM + r][k];
+#pragma unroll
+      for (int s = 0; s < RN; ++s) b[s] = Bs[k][tx * RN + s];
+#pragma unroll
+      for (int r = 0; r < RM; ++r)
+#pragma unroll
+        for (int s = 0; s < RN; ++s) acc[r][s] += a[r] * b[s];
+    }
+    __syncthreads();
+  }
+#pragma unroll
+  for (int r = 0; r < RM; ++r) {
+    const int i = i0 + ty * RM + r;
+    if (i >= M) continue;
+    if constexpr (VEC) {
+      if (j0 + tx * RN + 3 < N) {
+        float4 v;
+        v.x = acc[r][0]; v.y = acc[r][1]; v.z = acc[r][2]; v.w = acc[r][3];
+        *reinterpret_cast<float4*>(C + (size_t)i * N + j0 + tx * RN) = v;
+        continue;
+      }
+    }
+#pragma unroll
+    for (int s = 0; s < RN; ++s) {
+      const int j = j0 + tx * RN + s;
+      if (j < N) C[(size_t)i * N + j] = acc[r][s];
+    }
+  }
+}
+
+template <bool TA, bool TB>
+static void gemm_tiled_launch(int M, int N, int K, const float* A, const float* B, float* C,
+                              bool vec) {
+  const dim3 block(256);
+  const dim3 grid((N + 63) / 64, (M + 63) / 64);
+  if (vec)
+    gemm_tiled_kernel<TA, TB, true><<<grid, block>>>(M, N, K, A, B, C);
+  else
+    gemm_tiled_kernel<TA, TB, false><<<grid, block>>>(M, N, K, A, B, C);
+  CUDA_CHECK(cudaGetLastError());
+}
+
+}  // namespace
+
+// ---------- launchery (publiczne API) ----------
 
 inline dim3 block2d() { return dim3(16, 16); }
 inline dim3 grid2d(int N, int M) { return dim3((N + 15) / 16, (M + 15) / 16); }
 
 void gemm_nn_gpu(int M, int N, int K, const float* A, const float* B, float* C, GemmImpl impl) {
-  // kTiled/kTiledVec dochodzą w v3 — dispatch jest w jednym miejscu, żeby wersje
-  // różniły się tylko tym przełącznikiem.
-  if (impl == GemmImpl::kNaive)
+  if (impl == GemmImpl::kNaive) {
     gemm_nn_naive_kernel<<<grid2d(N, M), block2d()>>>(M, N, K, A, B, C);
-  else
-    gemm_nn_naive_kernel<<<grid2d(N, M), block2d()>>>(M, N, K, A, B, C);
-  CUDA_CHECK(cudaGetLastError());
+    CUDA_CHECK(cudaGetLastError());
+  } else {
+    // float4 po K (wiersze A) i po N (wiersze B i C)
+    const bool vec = impl == GemmImpl::kTiledVec && K % 4 == 0 && N % 4 == 0;
+    gemm_tiled_launch<false, false>(M, N, K, A, B, C, vec);
+  }
 }
 
 void gemm_tn_gpu(int M, int N, int K, const float* A, const float* B, float* C, GemmImpl impl) {
-  gemm_tn_naive_kernel<<<grid2d(N, M), block2d()>>>(M, N, K, A, B, C);
-  CUDA_CHECK(cudaGetLastError());
+  if (impl == GemmImpl::kNaive) {
+    gemm_tn_naive_kernel<<<grid2d(N, M), block2d()>>>(M, N, K, A, B, C);
+    CUDA_CHECK(cudaGetLastError());
+  } else {
+    // A[K,M]: float4 po M; B i C po N
+    const bool vec = impl == GemmImpl::kTiledVec && M % 4 == 0 && N % 4 == 0;
+    gemm_tiled_launch<true, false>(M, N, K, A, B, C, vec);
+  }
 }
 
 void gemm_nt_gpu(int M, int N, int K, const float* A, const float* B, float* C, GemmImpl impl) {
-  gemm_nt_naive_kernel<<<grid2d(N, M), block2d()>>>(M, N, K, A, B, C);
-  CUDA_CHECK(cudaGetLastError());
+  if (impl == GemmImpl::kNaive) {
+    gemm_nt_naive_kernel<<<grid2d(N, M), block2d()>>>(M, N, K, A, B, C);
+    CUDA_CHECK(cudaGetLastError());
+  } else {
+    // A[M,K] i B[N,K]: float4 po K; C po N
+    const bool vec = impl == GemmImpl::kTiledVec && K % 4 == 0 && N % 4 == 0;
+    gemm_tiled_launch<false, true>(M, N, K, A, B, C, vec);
+  }
+}
+
+double bench_gemm_gpu(char variant, GemmImpl impl, int M, int N, int K, int reps) {
+  std::mt19937_64 rng(1234);
+  std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
+  std::vector<float> ha((size_t)M * K), hb((size_t)K * N), hc((size_t)M * N, 0.0f);
+  for (auto& v : ha) v = dist(rng);
+  for (auto& v : hb) v = dist(rng);
+  DeviceBuffer<float> da((size_t)M * K), db((size_t)K * N), dc((size_t)M * N);
+  da.copy_from_host(ha.data());
+  db.copy_from_host(hb.data());
+
+  auto launch = [&]() {
+    if (variant == 'f')  // nn
+      gemm_nn_gpu(M, N, K, da.data(), db.data(), dc.data(), impl);
+    else if (variant == 't')  // tn: A traktowane jako [K,M]
+      gemm_tn_gpu(M, N, K, da.data(), db.data(), dc.data(), impl);
+    else  // 'x': nt: B traktowane jako [N,K]
+      gemm_nt_gpu(M, N, K, da.data(), db.data(), dc.data(), impl);
+  };
+  launch();  // rozgrzewka
+  GpuTimer timer;
+  timer.start();
+  for (int r = 0; r < reps; ++r) launch();
+  const float ms = timer.stop_ms();
+  return 2.0 * M * N * K / (ms / 1000.0) / 1e9;
 }
 
 void forward_gpu(GpuModel& g, int B, GemmImpl impl) {
@@ -187,8 +367,6 @@ void backward_gpu(GpuModel& g, int B, GemmImpl impl) {
     }
   }
 }
-
-}  // namespace
 
 // ---------- GpuModel ----------
 
