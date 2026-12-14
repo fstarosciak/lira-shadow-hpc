@@ -1,0 +1,9 @@
+#pragma once
+// Interfejs raportu VRAM (implementacja w vram.cu — wymaga CUDA runtime).
+
+#include <cstddef>
+#include <vector>
+
+void vram_report(size_t* free_bytes, size_t* total_bytes);
+void print_vram_budget(const char* version, size_t free_bytes, size_t total_bytes,
+                       const std::vector<int>& dims, int max_batch, int n_models);

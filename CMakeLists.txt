@@ -27,7 +27,7 @@ add_library(common STATIC common/dataset.cpp common/mlp_cpu.cpp)
 target_include_directories(common PUBLIC common)
 
 # ---------- wspólny kod GPU ----------
-add_library(common_gpu STATIC common/mlp_gpu.cu)
+add_library(common_gpu STATIC common/mlp_gpu.cu common/memory/vram.cu)
 target_include_directories(common_gpu PUBLIC common)
 target_link_libraries(common_gpu PUBLIC common)
 
@@ -54,7 +54,7 @@ target_link_libraries(hello PRIVATE OpenMP::OpenMP_CXX)
 
 # ---------- testy (ctest) ----------
 enable_testing()
-foreach(t test_dataset test_mlp_cpu)
+foreach(t test_dataset test_mlp_cpu test_memory)
   add_executable(${t} tests/${t}.cpp)
   target_link_libraries(${t} PRIVATE common)
   add_test(NAME ${t} COMMAND ${t})
@@ -67,3 +67,7 @@ add_test(NAME test_cuda_common COMMAND test_cuda_common)
 add_executable(test_kernels tests/test_kernels.cu)
 target_link_libraries(test_kernels PRIVATE common common_gpu)
 add_test(NAME test_kernels COMMAND test_kernels)
+
+add_executable(test_cuda_memory tests/test_cuda_memory.cu)
+target_link_libraries(test_cuda_memory PRIVATE common common_gpu)
+add_test(NAME test_cuda_memory COMMAND test_cuda_memory)
