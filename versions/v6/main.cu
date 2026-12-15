@@ -18,6 +18,7 @@
 #include "dataset.hpp"
 #include "experiment.hpp"
 #include "mlp_gpu.hpp"
+#include "rdp.hpp"
 #include "rng.hpp"
 #include "timer.hpp"
 
@@ -112,6 +113,12 @@ int main(int argc, char** argv) {
     std::printf("[v6] GPU: %s, wczytanie: %.2f s, wątki OpenMP: %d, gpu_models=%d cpu_models=%d\n",
                 prop.name, load_timer.seconds(), omp_get_max_threads(), gpu_models,
                 e.n_models - gpu_models);
+    if (e.train.dp) {
+      const double q = (double)e.train.batch / (e.pool_size / 2);
+      const long steps = (long)e.train.epochs * ((e.pool_size / 2 + e.train.batch - 1) / e.train.batch);
+      std::printf("[v6] RDP accountant: q=%.4f sigma=%.2f steps=%ld epsilon=%.2f delta=1e-5\n", q,
+                  e.train.noise_multiplier, steps, rdp_epsilon(q, e.train.noise_multiplier, steps, 1e-5));
+    }
 
     const std::vector<int> dims = model_dims(e, ds);
     std::vector<ShadowResult> results(e.n_models);

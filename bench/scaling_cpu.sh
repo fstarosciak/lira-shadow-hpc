@@ -12,7 +12,7 @@ BIN=${BIN:-build/v1}
 # nie ma schodków od niepełnej ostatniej rundy. 2 epoki wystarczą: każda epoka kosztuje tyle samo.
 MODELS=${MODELS:-48}
 EPOCHS=${EPOCHS:-2}
-REPS=${REPS:-3}
+REPS=${REPS:-10}
 MAX_THREADS=${MAX_THREADS:-$(nproc)}
 OUT=${OUT:-results/scaling_v1.csv}
 
