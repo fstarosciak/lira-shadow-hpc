@@ -43,9 +43,10 @@ def plot_scaling_strong():
     rows = read_csv("scaling_v1.csv")
     if not rows:
         return
-    t = sorted(median_by(rows, "threads", "time_s"), key=int)
-    xs = [int(k) for k in t]
-    ys = [t[k] for k in t]
+    t = median_by(rows, "threads", "time_s")
+    keys = sorted(t, key=int)
+    xs = [int(k) for k in keys]
+    ys = [t[k] for k in keys]
     t1 = ys[0]
     fig, (a1, a2) = plt.subplots(1, 2, figsize=(11, 4))
     a1.plot(xs, ys, "o-")
@@ -71,9 +72,10 @@ def plot_scaling_weak():
     rows = read_csv("scaling_weak_v1.csv")
     if not rows:
         return
-    t = sorted(median_by(rows, "threads", "time_s"), key=int)
-    xs = [int(k) for k in t]
-    ys = [t[k] for k in t]
+    t = median_by(rows, "threads", "time_s")
+    keys = sorted(t, key=int)
+    xs = [int(k) for k in keys]
+    ys = [t[k] for k in keys]
     fig, ax = plt.subplots(figsize=(6, 4))
     ax.plot(xs, ys, "o-")
     ax.set_xlabel("threads")
@@ -87,9 +89,10 @@ def plot_models_gpu():
     rows = read_csv("models_v4.csv")
     if not rows:
         return
-    m = sorted(median_by(rows, "models", "time_s"), key=int)
-    xs = [int(k) for k in m]
-    ys = [m[k] for k in m]
+    m = median_by(rows, "models", "time_s")
+    keys = sorted(m, key=int)
+    xs = [int(k) for k in keys]
+    ys = [m[k] for k in keys]
     per = [y / x for x, y in zip(xs, ys)]
     fig, (a1, a2) = plt.subplots(1, 2, figsize=(11, 4))
     a1.plot(xs, ys, "o-")
@@ -108,9 +111,10 @@ def plot_split():
     rows = read_csv("split_v6.csv")
     if not rows:
         return
-    s = sorted(median_by(rows, "gpu_models", "time_s"), key=int)
-    xs = [int(k) for k in s]
-    ys = [s[k] for k in s]
+    s = median_by(rows, "gpu_models", "time_s")
+    keys = sorted(s, key=int)
+    xs = [int(k) for k in keys]
+    ys = [s[k] for k in keys]
     fig, ax = plt.subplots(figsize=(6, 4))
     ax.plot(xs, ys, "o-")
     ax.set_xlabel("models on GPU (rest on CPU)")
