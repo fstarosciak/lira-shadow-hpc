@@ -17,7 +17,7 @@ result). All GPU versions are validated against the CPU reference (`common/mlp_c
 within fp32 tolerance.
 
 | Version | What | Result |
-|---|---|---|
+| - | - | - |
 | `v0` | Sequential CPU MLP training (reference) | loss 4.45 → 0.32, test acc 0.70, 18.4 s/model |
 | `v1` | OpenMP, one model per thread | speedup 5.47 @ 8 threads (`results/scaling_v1.csv`) |
 | `v2` | Naive GPU kernels (1 thread per GEMM element) | matches v0; Nsight timeline in `results/` |
@@ -30,25 +30,25 @@ within fp32 tolerance.
 
 ```bash
 cmake -S . -B build        # requires g++-13 and nvcc; targets sm_61
-cmake --build build -j
-ctest --test-dir build --output-on-failure
+cmake  - build build -j
+ctest  - test-dir build  - output-on-failure
 ```
 
 ## Run
 
 ```bash
 ./build/hello                                  # GPU sanity check
-./build/v0 --models 4 --verbose 1              # CPU baseline
-./build/v3 --models 8 --epochs 30              # optimized GPU, one model at a time
-./build/v4 --models 32 --epochs 30             # batched multi-model
-./build/v5 --models 8 --epochs 30 --dp 1 --noise 1.0 --clip 1.0   # DP-SGD + ε
-./build/v6 --models 8 --epochs 30 --gpu-models 4 --lira 1          # CPU+GPU split + LiRA
-./build/v3 --bench 1                           # GEMM GFLOP/s table (BENCH,... CSV lines)
+./build/v0  - models 4  - verbose 1              # CPU baseline
+./build/v3  - models 8  - epochs 30              # optimized GPU, one model at a time
+./build/v4  - models 32  - epochs 30             # batched multi-model
+./build/v5  - models 8  - epochs 30  - dp 1  - noise 1.0  - clip 1.0   # DP-SGD + ε
+./build/v6  - models 8  - epochs 30  - gpu-models 4  - lira 1          # CPU+GPU split + LiRA
+./build/v3  - bench 1                           # GEMM GFLOP/s table (BENCH,... CSV lines)
 ```
 
-Common flags: `--models N --hidden 256 --epochs 30 --batch 128 --lr 0.05 --pool 20000
---test 5000 --seed 42 --verbose 1` (`--dp 1 --noise σ --clip C` for DP-SGD,
-`--gpu-models K` for the CPU/GPU split in v6). The last output line is
+Common flags: ` - models N  - hidden 256  - epochs 30  - batch 128  - lr 0.05  - pool 20000
+ - test 5000  - seed 42  - verbose 1` (` - dp 1  - noise σ  - clip C` for DP-SGD,
+` - gpu-models K` for the CPU/GPU split in v6). The last output line is
 `RESULT,version,models,threads,seconds` for benchmark scripts.
 
 ## Data
