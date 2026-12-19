@@ -12,16 +12,14 @@ OpenMP for the CPU side.
 
 > **Current status (2026-12-19):** all ten M4 raw series completed on the server with 10 independent
 > repetitions per configuration (1,210 raw data rows; 1,220 lines including 10 headers).
-> `results/m4_validation.csv` records the successful
-> completeness checks. Current CSVs, plots and the 10-page report were regenerated from these runs.
-> See `docs/report.pdf` for methodology, results, and limitations, and `results/README.md`
-> for artifact conventions.
-> **The report author field still must be filled in before submission.**
+> `results/m4_validation.csv` records the successful completeness checks. Current CSVs, plots and
+> generated LaTeX tables were regenerated from these runs. See `results/README.md` for artifact
+> conventions.
 
 ## Current M4 highlights
 
-Values are medians over 10 runs; the report and `results/m4_*_summary.csv` include sample standard
-deviations and exact configurations.
+Values are medians over 10 runs; `results/m4_*_summary.csv` and `docs/m4_results.tex` include
+sample standard deviations and exact configurations.
 
 | Experiment | Current result |
 |---|---|
@@ -97,7 +95,6 @@ interrupted rerun does not destroy the previous complete raw series. Then run lo
 
 ```bash
 python3 bench/analyze_m4.py results docs
-(cd docs && tectonic report.tex)
 ```
 
 The analysis refuses publication unless all ten raw files exist, every configuration has at least 10
@@ -120,7 +117,7 @@ tests/           8 ctest suites (kernels vs CPU, DP, RDP, arena, transfer counte
 bench/           raw M4 scripts, orchestrator, validated analysis and plots
 tools/           hello.cu and pcie_bench.cu
 results/         current raw CSVs (m4_*_raw.csv), summaries, validation, and PNGs
-docs/            report.tex, generated m4_results.tex and compiled report.pdf
+docs/            generated m4_results.tex with formatted M4 tables
 ```
 
 ## Tests

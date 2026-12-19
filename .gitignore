@@ -14,9 +14,13 @@ data/*
 __pycache__/
 *.pyc
 
-# Local working documents and historical validation artifacts
+# Local working documents, report files, and historical validation artifacts
 CLAUDE.md
 M4_Badania.md
 NOTES.md
 PROJEKT.md
+docs/report.tex
+docs/report.pdf
+docs/raport.tex
+docs/raport.pdf
 results/validation_2026-12-19.csv
