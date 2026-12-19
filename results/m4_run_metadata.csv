@@ -1,0 +1,11 @@
+key,value
+started_utc,2026-12-19T11:51:24Z
+reps,10
+base_seed,42
+gpu,NVIDIA GeForce GTX 1070
+cpu_threads,16
+kernel,Linux 6.12.69+deb13-amd64 x86_64 GNU/Linux
+finished_utc,2026-12-19T12:05:11Z
+pcie_max_generation,3
+pcie_max_width,16x
+pcie_note,current generation varies with power and load

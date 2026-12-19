@@ -1,0 +1,19 @@
+check,result,evidence
+raw_series,10/10 OK,results/m4_validation.csv
+raw_data_rows,1210,1220 lines including 10 headers
+repetitions_per_configuration,10,unique reps and seeds validated
+clean_build,passed,/tmp/lira-build-m4-final-20261219 on server; GNU 13.3 and CUDA 12.4
+ctest,8/8 passed,clean build on server
+memcheck,0 errors,clean build test_kernels
+racecheck,0 hazards,clean build test_kernels
+local_cpu_tests,5/5 passed,dataset mlp_cpu memory rdp args
+pcie_invalid_direction,rejected with rc=1,CLI negative test
+pcie_zero_bytes,rejected with rc=1,CLI negative test
+report,10 A4 pages and no TeX warnings,docs/raport.pdf
+png_integrity,11/11 verified,PIL Image.verify
+final_raw_copies,6/6 identical,sha256/file comparison with source raw CSV
+raw_and_metadata_sha256,local equals remote,10 raw CSV plus m4_run_metadata.csv
+local_historical_backup,SHA-256 manifest OK,15 files
+remote_historical_backup,SHA-256 manifest OK,9 files
+analysis_refusal_test,passed,9 reps rejected and sentinel old CSV/TeX preserved
+raw_script_atomic_test,passed,m4_pcie failure preserved old CSV; success moved temp into place
