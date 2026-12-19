@@ -62,9 +62,12 @@ target_include_directories(hello PRIVATE common)
 target_compile_options(hello PRIVATE "$<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-fopenmp>")
 target_link_libraries(hello PRIVATE OpenMP::OpenMP_CXX)
 
+add_executable(pcie_bench tools/pcie_bench.cu)
+target_include_directories(pcie_bench PRIVATE common)
+
 # ---------- testy (ctest) ----------
 enable_testing()
-foreach(t test_dataset test_mlp_cpu test_memory test_rdp)
+foreach(t test_dataset test_mlp_cpu test_memory test_rdp test_args)
   add_executable(${t} tests/${t}.cpp)
   target_link_libraries(${t} PRIVATE common)
   add_test(NAME ${t} COMMAND ${t})
