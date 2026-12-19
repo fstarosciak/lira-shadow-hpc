@@ -37,18 +37,18 @@ static void run_bench() {
   for (const Shape& s : shapes)
     for (GemmImpl impl : impls) {
       const double g = bench_gemm_gpu(s.variant, impl, s.M, s.N, s.K, 50);
-      std::printf("BENCH,%c,%s,%d,%d,%d,%.2f\n", s.variant, impl_name(impl), s.M, s.N, s.K, g);
+      std::printf("BENCH,%c,%s,%d,%d,%d,%.6f\n", s.variant, impl_name(impl), s.M, s.N, s.K, g);
     }
 }
 
 int main(int argc, char** argv) {
   try {
     const Args args(argc, argv);
+    const Experiment e = parse_experiment(args, {"bench"});
     if (args.get_int("bench", 0) != 0) {
       run_bench();
       return 0;
     }
-    const Experiment e = parse_experiment(args);
 
     cudaDeviceProp prop{};
     CUDA_CHECK(cudaGetDeviceProperties(&prop, 0));

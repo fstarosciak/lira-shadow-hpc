@@ -12,7 +12,22 @@
 
 #include "cuda_check.cuh"
 #include "gpu_timer.cuh"
+#include "memory/vram.cuh"
+#include "memory/vram_budget.hpp"
 #include "rng.hpp"
+
+void print_gpu_metrics(const char* version, const GpuRunMetrics& m) {
+  std::printf("GPU_METRICS,%s,%d,%d,%d,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu\n", version,
+              m.n_models, m.max_batch, m.use_streams,
+              static_cast<unsigned long long>(m.vram_total_bytes),
+              static_cast<unsigned long long>(m.vram_free_before_bytes),
+              static_cast<unsigned long long>(m.vram_free_after_bytes),
+              static_cast<unsigned long long>(m.arena_capacity_bytes),
+              static_cast<unsigned long long>(m.arena_used_bytes),
+              static_cast<unsigned long long>(m.h2d_bytes),
+              static_cast<unsigned long long>(m.d2h_bytes),
+              static_cast<unsigned long long>(m.d2d_bytes));
+}
 
 // Launchery GEMM są definiowane niżej (po kernelach) — forward deklaracje dla forward/backward.
 void gemm_nn_gpu(int M, int N, int K, const float* A, const float* B, float* C, GemmImpl impl);
@@ -408,6 +423,8 @@ void gpu_model_download(const GpuModel& g, Mlp& host) { g.params.copy_to_host(ho
 float gpu_train_model(GpuModel& g, const Dataset& ds, std::vector<int> train_idx,
                       const TrainConfig& cfg, std::mt19937_64& rng, GemmImpl impl) {
   if (train_idx.empty()) throw std::invalid_argument("pusty zbiór treningowy");
+  if (cfg.dp)
+    throw std::invalid_argument("gpu_train_model nie obsługuje DP; użyj train_shadow_gpu lub wersji batched");
   const int L = static_cast<int>(g.dims.size()) - 1;
   const int F = g.dims[0];
   const int C = g.dims[L];
@@ -729,6 +746,14 @@ __global__ void add_noise_kernel(float* grad, int n, int n_models, float sigma_c
   grad[idx] += sigma_c * curand_normal(&st);
 }
 
+void gpu_add_noise(float* grad, int n, int n_models, float sigma_c, uint64_t seed, uint64_t step) {
+  // Philox dostaje inny seed dla każdego kroku; idx dalej rozdziela strumienie parametrów.
+  const uint64_t noise_seed = seed ^ 0x9e3779b97f4a7c15ULL ^
+                              (static_cast<uint64_t>(step) * 0xbf58476d1ce4e5b9ULL);
+  add_noise_kernel<<<(n_models * n + 255) / 256, 256>>>(grad, n, n_models, sigma_c, noise_seed);
+  CUDA_CHECK(cudaGetLastError());
+}
+
 void gpu_ghost_norm2(const float* const* act_ptrs, const float* const* delta_ptrs,
                      const int* dims_dev, int L, int n_models, int B, size_t act_stride,
                      size_t delta_stride, float* norm2) {
@@ -739,7 +764,8 @@ void gpu_ghost_norm2(const float* const* act_ptrs, const float* const* delta_ptr
 
 // ---------- BatchedGpuModels + trening wielu modeli naraz ----------
 
-BatchedGpuModels batched_gpu_create(const Mlp& proto, int n_models, int max_batch, Arena& arena) {
+BatchedGpuModels batched_gpu_create(const Mlp& proto, int n_models, int max_batch, Arena& arena,
+                                    GpuRunMetrics* metrics) {
   BatchedGpuModels g;
   g.dims = proto.dims;
   g.n_models = n_models;
@@ -783,6 +809,8 @@ BatchedGpuModels batched_gpu_create(const Mlp& proto, int n_models, int max_batc
   CUDA_CHECK(cudaMemcpy(g.act_ptrs, ap.data(), L * sizeof(const float*), cudaMemcpyHostToDevice));
   CUDA_CHECK(cudaMemcpy(g.delta_ptrs, dp.data(), L * sizeof(const float*), cudaMemcpyHostToDevice));
   CUDA_CHECK(cudaMemcpy(g.dims_dev, proto.dims.data(), (L + 1) * sizeof(int), cudaMemcpyHostToDevice));
+  if (metrics)
+    metrics->h2d_bytes += 2 * L * sizeof(const float*) + (L + 1) * sizeof(int);
   return g;
 }
 
@@ -791,11 +819,20 @@ std::vector<ShadowResult> train_shadow_batched_gpu_ids(const Dataset& ds, const 
                                                        const std::vector<int>& dims,
                                                        const TrainConfig& cfg, uint64_t seed,
                                                        GemmImpl impl, bool use_streams,
-                                                       std::vector<float>* out_params) {
+                                                       std::vector<float>* out_params,
+                                                       GpuRunMetrics* metrics) {
   const int n_models = static_cast<int>(model_ids.size());
   const int L = static_cast<int>(dims.size()) - 1;
   const int F = dims[0];
   const int C = dims[L];
+  if (cfg.dp && (cfg.clip_norm <= 0.0f || cfg.noise_multiplier < 0.0f))
+    throw std::invalid_argument("DP wymaga clip > 0 i noise >= 0");
+  if (metrics) {
+    *metrics = GpuRunMetrics{};
+    metrics->n_models = n_models;
+    metrics->max_batch = cfg.batch;
+    metrics->use_streams = use_streams ? 1 : 0;
+  }
 
   // Host: inicjalizacja każdego modelu osobnym strumieniem (jak v0/v2/v3 — te same wagi).
   Mlp proto(dims);
@@ -810,77 +847,121 @@ std::vector<ShadowResult> train_shadow_batched_gpu_ids(const Dataset& ds, const 
     std::copy(mlp.params.begin(), mlp.params.end(), host_params.begin() + (size_t)m * proto.params.size());
   }
 
-  // Arena na wszystkie bufory GPU (T2.2) — rozmiar policzony z budżetu.
-  const size_t act_total = [&] {
-    size_t s = 0;
-    for (int l = 0; l <= L; ++l) s += (size_t)cfg.batch * dims[l];
-    return s;
-  }();
-  const size_t delta_total = [&] {
-    size_t s = 0;
-    for (int l = 0; l < L; ++l) s += (size_t)cfg.batch * dims[l + 1];
-    return s;
-  }();
-  const size_t arena_bytes =
-      (size_t)n_models * (2 * proto.params.size() * sizeof(float) + (act_total + delta_total) * sizeof(float) +
-                          (size_t)cfg.batch * (F * sizeof(float) + sizeof(int32_t) + 2 * sizeof(float))) +
-      n_models * sizeof(float) + 2 * L * sizeof(void*) + (L + 1) * sizeof(int) + 256 * 8;  // +margines na wyrównanie areny
+  // Jedna formuła dla rezerwacji i raportu VRAM; wejście już należy do act[0].
+  const size_t arena_bytes = mlp_batched_arena_bytes(dims, n_models, cfg.batch, use_streams);
+  size_t vram_free_before = 0, vram_free_after = 0, vram_total = 0;
+  if (metrics) vram_report(&vram_free_before, &vram_total);
   Arena arena(arena_bytes);
-  BatchedGpuModels g = batched_gpu_create(proto, n_models, cfg.batch, arena);
+  if (metrics) {
+    vram_report(&vram_free_after, &vram_total);
+    metrics->vram_total_bytes = vram_total;
+    metrics->vram_free_before_bytes = vram_free_before;
+    metrics->vram_free_after_bytes = vram_free_after;
+    metrics->arena_capacity_bytes = arena.capacity();
+  }
+  BatchedGpuModels g = batched_gpu_create(proto, n_models, cfg.batch, arena, metrics);
   CUDA_CHECK(cudaMemcpy(g.params, host_params.data(), host_params.size() * sizeof(float),
                         cudaMemcpyHostToDevice));
+  if (metrics) metrics->h2d_bytes += host_params.size() * sizeof(float);
 
   std::vector<std::vector<float>> hx(n_models, std::vector<float>((size_t)cfg.batch * F));
   std::vector<std::vector<int32_t>> hy(n_models, std::vector<int32_t>(cfg.batch));
 
-  // v6: pinned host + 2 streamy + double buffering — kopia H2D batcha t+1 leci równolegle
-  // z obliczeniami batcha t (na streamie kopiującym), compute czeka tylko na swoją kopię.
+  // v6: pinned host + 2 streamy + double buffering. Osobny staging na GPU jest
+  // konieczny: async H2D do g.act nadpisałoby wejście czytane przez bieżący compute.
   float* pinned_x[2] = {nullptr, nullptr};
   int32_t* pinned_y[2] = {nullptr, nullptr};
+  float* staged_x[2] = {nullptr, nullptr};
+  int32_t* staged_y[2] = {nullptr, nullptr};
   cudaStream_t copy_stream[2] = {nullptr, nullptr};
   cudaEvent_t copy_done[2] = {nullptr, nullptr};
+  cudaEvent_t compute_done[2] = {nullptr, nullptr};
   if (use_streams) {
     for (int b = 0; b < 2; ++b) {
+      staged_x[b] = arena.alloc<float>((size_t)n_models * cfg.batch * F);
+      staged_y[b] = arena.alloc<int32_t>((size_t)n_models * cfg.batch);
       CUDA_CHECK(cudaMallocHost(&pinned_x[b], (size_t)n_models * cfg.batch * F * sizeof(float)));
       CUDA_CHECK(cudaMallocHost(&pinned_y[b], (size_t)n_models * cfg.batch * sizeof(int32_t)));
       CUDA_CHECK(cudaStreamCreate(&copy_stream[b]));
       CUDA_CHECK(cudaEventCreate(&copy_done[b]));
+      CUDA_CHECK(cudaEventCreate(&compute_done[b]));
+      // Puste zdarzenia na start: pierwszy prefetch nie ma poprzednika do czekania.
+      CUDA_CHECK(cudaEventRecord(copy_done[b], nullptr));
+      CUDA_CHECK(cudaEventRecord(compute_done[b], nullptr));
     }
   }
+  if (metrics) metrics->arena_used_bytes = arena.used();
+
+  // Przygotuj batch do pinned/staging bufora. Zdarzenia chronią ponowne użycie
+  // bufora przed zakończeniem starego H2D i starego compute.
+  auto prefetch = [&](int batch_index, int buf) {
+    const size_t start = static_cast<size_t>(batch_index) * cfg.batch;
+    const int B = static_cast<int>(std::min<size_t>(cfg.batch, members[0].size() - start));
+    CUDA_CHECK(cudaEventSynchronize(compute_done[buf]));
+    CUDA_CHECK(cudaEventSynchronize(copy_done[buf]));
+    for (int m = 0; m < n_models; ++m) {
+      gather_batch(ds, members[m].data() + start, B, pinned_x[buf] + (size_t)m * cfg.batch * F,
+                   pinned_y[buf] + (size_t)m * cfg.batch);
+    }
+    for (int m = 0; m < n_models; ++m) {
+      const size_t x_bytes = (size_t)B * F * sizeof(float);
+      const size_t y_bytes = (size_t)B * sizeof(int32_t);
+      CUDA_CHECK(cudaMemcpyAsync(staged_x[buf] + (size_t)m * cfg.batch * F,
+                                 pinned_x[buf] + (size_t)m * cfg.batch * F,
+                                 x_bytes, cudaMemcpyHostToDevice, copy_stream[buf]));
+      CUDA_CHECK(cudaMemcpyAsync(staged_y[buf] + (size_t)m * cfg.batch,
+                                 pinned_y[buf] + (size_t)m * cfg.batch,
+                                 y_bytes, cudaMemcpyHostToDevice, copy_stream[buf]));
+      if (metrics) metrics->h2d_bytes += x_bytes + y_bytes;
+    }
+    CUDA_CHECK(cudaEventRecord(copy_done[buf], copy_stream[buf]));
+  };
+
+  // Przenieś gotowy staging do właściwego wejścia dopiero w default stream; kolejność
+  // streamu gwarantuje, że poprzedni compute skończył czytać g.act przed tą podmianą.
+  auto load_current = [&](int batch_index, int buf) {
+    const size_t start = static_cast<size_t>(batch_index) * cfg.batch;
+    const int B = static_cast<int>(std::min<size_t>(cfg.batch, members[0].size() - start));
+    CUDA_CHECK(cudaStreamWaitEvent(nullptr, copy_done[buf]));
+    for (int m = 0; m < n_models; ++m) {
+      const size_t x_bytes = (size_t)B * F * sizeof(float);
+      const size_t y_bytes = (size_t)B * sizeof(int32_t);
+      CUDA_CHECK(cudaMemcpyAsync(g.act + (size_t)m * g.act_stride + g.act_off[0],
+                                 staged_x[buf] + (size_t)m * cfg.batch * F,
+                                 x_bytes, cudaMemcpyDeviceToDevice, nullptr));
+      CUDA_CHECK(cudaMemcpyAsync(g.labels + (size_t)m * cfg.batch,
+                                 staged_y[buf] + (size_t)m * cfg.batch,
+                                 y_bytes, cudaMemcpyDeviceToDevice, nullptr));
+      if (metrics) metrics->d2d_bytes += x_bytes + y_bytes;
+    }
+  };
 
   std::vector<ShadowResult> results(n_models);
   std::vector<double> loss_sum(n_models, 0.0);
+  std::vector<float> lhost(n_models);  // jeden bufor D2H na loss, bez alokacji w pętli batchy
+  uint64_t dp_step = 0;  // numer kroku optymalizacji; seed szumu musi się zmieniać co batch
   for (int epoch = 0; epoch < cfg.epochs; ++epoch) {
     std::fill(loss_sum.begin(), loss_sum.end(), 0.0);
     for (int m = 0; m < n_models; ++m) std::shuffle(members[m].begin(), members[m].end(), rngs[m]);
+    const int n_batches = static_cast<int>((members[0].size() + cfg.batch - 1) / cfg.batch);
+    if (use_streams) {
+      prefetch(0, 0);
+      load_current(0, 0);
+    }
     for (size_t start = 0; start < members[0].size(); start += cfg.batch) {
       const int B = static_cast<int>(std::min<size_t>(cfg.batch, members[0].size() - start));
-      if (use_streams) {
-        const int buf = static_cast<int>(start / cfg.batch) % 2;
-        float* px = pinned_x[buf];
-        int32_t* py = pinned_y[buf];
-        for (int m = 0; m < n_models; ++m) {
-          gather_batch(ds, members[m].data() + start, B, px + (size_t)m * cfg.batch * F,
-                       py + (size_t)m * cfg.batch);
-        }
-        for (int m = 0; m < n_models; ++m) {
-          CUDA_CHECK(cudaMemcpyAsync(g.act + (size_t)m * g.act_stride + g.act_off[0],
-                                     px + (size_t)m * cfg.batch * F, (size_t)B * F * sizeof(float),
-                                     cudaMemcpyHostToDevice, copy_stream[buf]));
-          CUDA_CHECK(cudaMemcpyAsync(g.labels + (size_t)m * cfg.batch, py + (size_t)m * cfg.batch,
-                                     (size_t)B * sizeof(int32_t), cudaMemcpyHostToDevice,
-                                     copy_stream[buf]));
-        }
-        CUDA_CHECK(cudaEventRecord(copy_done[buf], copy_stream[buf]));
-        // compute (default stream) czeka tylko na tę kopię — poprzedni batch już się liczył
-        CUDA_CHECK(cudaStreamWaitEvent(nullptr, copy_done[buf]));
-      } else {
+      const int batch_index = static_cast<int>(start / cfg.batch);
+      const int buf = batch_index % 2;
+      if (!use_streams) {
         for (int m = 0; m < n_models; ++m) {
           gather_batch(ds, members[m].data() + start, B, hx[m].data(), hy[m].data());
+          const size_t x_bytes = (size_t)B * F * sizeof(float);
+          const size_t y_bytes = (size_t)B * sizeof(int32_t);
           CUDA_CHECK(cudaMemcpy(g.act + (size_t)m * g.act_stride + g.act_off[0], hx[m].data(),
-                                (size_t)B * F * sizeof(float), cudaMemcpyHostToDevice));
+                                x_bytes, cudaMemcpyHostToDevice));
           CUDA_CHECK(cudaMemcpy(g.labels + (size_t)m * cfg.batch, hy[m].data(),
-                                (size_t)B * sizeof(int32_t), cudaMemcpyHostToDevice));
+                                y_bytes, cudaMemcpyHostToDevice));
+          if (metrics) metrics->h2d_bytes += x_bytes + y_bytes;
         }
       }
       // forward: GEMM + bias + ReLU w jednym kernelu (FUSE)
@@ -898,33 +979,11 @@ std::vector<ShadowResult> train_shadow_batched_gpu_ids(const Dataset& ds, const 
           g.act_stride, cfg.batch, g.delta_stride);
       CUDA_CHECK(cudaGetLastError());
 
-      // DP-SGD (v5): ghost norm → clip → skalowanie δ (przed backward)
       if (cfg.dp) {
-        per_sample_norm2_kernel<<<dim3(B, n_models), 128, 2 * 128 * sizeof(float)>>>(
-            g.act_ptrs, g.delta_ptrs, g.dims_dev, L, B, g.act_stride, g.delta_stride, g.norm2);
-        CUDA_CHECK(cudaGetLastError());
-        clip_factor_kernel<<<(n_models * B + 255) / 256, 256>>>(g.norm2, g.clip, n_models * B,
-                                                               cfg.clip_norm);
-        CUDA_CHECK(cudaGetLastError());
-        for (int l = 0; l < L; ++l) {
-          const int out = dims[l + 1];
-          scale_delta_kernel<<<(n_models * B * out + 255) / 256, 256>>>(
-              g.delta + g.delta_off[l], g.clip, B, out, n_models, g.delta_stride);
-          CUDA_CHECK(cudaGetLastError());
-        }
-      }
-
-      // backward
-      for (int l = L - 1; l >= 0; --l) {
-        const int in = dims[l], out = dims[l + 1];
-        const bool vec_tn = impl == GemmImpl::kTiledVec && in % 4 == 0 && out % 4 == 0;
-        gemm_tiled_batched_launch<true, false, false>(
-            n_models, g.act_stride, g.delta_stride, g.param_stride, in, out, B,
-            g.act + g.act_off[l], g.delta + g.delta_off[l], g.grad + g.w_off[l], nullptr, 0, false, vec_tn);
-        db_reduce_batched_kernel<<<dim3((out + 255) / 256, n_models), 256>>>(
-            g.delta + g.delta_off[l], g.grad + g.b_off[l], B, out, g.delta_stride, g.param_stride);
-        CUDA_CHECK(cudaGetLastError());
-        if (l > 0) {
+        // Najpierw wyznaczamy WSZYSTKIE delty bez liczenia gradientów. Norma ghost może
+        // powstać dopiero teraz — wcześniej delty wcześniejszych warstw byłyby stale.
+        for (int l = L - 1; l > 0; --l) {
+          const int in = dims[l], out = dims[l + 1];
           const bool vec_nt = impl == GemmImpl::kTiledVec && out % 4 == 0 && in % 4 == 0;
           gemm_tiled_batched_launch<false, true, false>(
               n_models, g.delta_stride, g.param_stride, g.delta_stride, B, in, out,
@@ -935,21 +994,82 @@ std::vector<ShadowResult> train_shadow_batched_gpu_ids(const Dataset& ds, const 
               g.act_stride);
           CUDA_CHECK(cudaGetLastError());
         }
-      }
-      // DP-SGD: szum na gradzie (przed update). Grad to ŚREDNIA po batchu (delta ma /B),
-      // więc szum na średnią to σC/B — stąd dzielenie przez B.
-      if (cfg.dp) {
-        add_noise_kernel<<<(n_models * (int)g.param_stride + 255) / 256, 256>>>(
-            g.grad, (int)g.param_stride, n_models, cfg.noise_multiplier * cfg.clip_norm / B,
-            seed ^ 0x9e3779b97f4a7c15ULL);
+
+        per_sample_norm2_kernel<<<dim3(B, n_models), 128, 2 * 128 * sizeof(float)>>>(
+            g.act_ptrs, g.delta_ptrs, g.dims_dev, L, B, g.act_stride, g.delta_stride, g.norm2);
         CUDA_CHECK(cudaGetLastError());
+        // delta zawiera /B, więc norma z kernela jest B razy mniejsza niż norma
+        // prawdziwego gradientu per próbka. Próg w jednostkach delta to zatem C/B.
+        clip_factor_kernel<<<(n_models * B + 255) / 256, 256>>>(
+            g.norm2, g.clip, n_models * B, cfg.clip_norm / static_cast<float>(B));
+        CUDA_CHECK(cudaGetLastError());
+        for (int l = 0; l < L; ++l) {
+          const int out = dims[l + 1];
+          scale_delta_kernel<<<(n_models * B * out + 255) / 256, 256>>>(
+              g.delta + g.delta_off[l], g.clip, B, out, n_models, g.delta_stride);
+          CUDA_CHECK(cudaGetLastError());
+        }
+
+        // Gradienty liczymy dopiero z przeskalowanych delt. Wszystkie delty mają ten
+        // sam c_i, więc jest to równoważne clippingowi każdego gradientu per próbka.
+        for (int l = L - 1; l >= 0; --l) {
+          const int in = dims[l], out = dims[l + 1];
+          const bool vec_tn = impl == GemmImpl::kTiledVec && in % 4 == 0 && out % 4 == 0;
+          gemm_tiled_batched_launch<true, false, false>(
+              n_models, g.act_stride, g.delta_stride, g.param_stride, in, out, B,
+              g.act + g.act_off[l], g.delta + g.delta_off[l], g.grad + g.w_off[l], nullptr, 0, false, vec_tn);
+          db_reduce_batched_kernel<<<dim3((out + 255) / 256, n_models), 256>>>(
+              g.delta + g.delta_off[l], g.grad + g.b_off[l], B, out, g.delta_stride, g.param_stride);
+          CUDA_CHECK(cudaGetLastError());
+        }
+      } else {
+        // Zwykły backward bez DP zachowuje dotychczasową, fused kolejność.
+        for (int l = L - 1; l >= 0; --l) {
+          const int in = dims[l], out = dims[l + 1];
+          const bool vec_tn = impl == GemmImpl::kTiledVec && in % 4 == 0 && out % 4 == 0;
+          gemm_tiled_batched_launch<true, false, false>(
+              n_models, g.act_stride, g.delta_stride, g.param_stride, in, out, B,
+              g.act + g.act_off[l], g.delta + g.delta_off[l], g.grad + g.w_off[l], nullptr, 0, false, vec_tn);
+          db_reduce_batched_kernel<<<dim3((out + 255) / 256, n_models), 256>>>(
+              g.delta + g.delta_off[l], g.grad + g.b_off[l], B, out, g.delta_stride, g.param_stride);
+          CUDA_CHECK(cudaGetLastError());
+          if (l > 0) {
+            const bool vec_nt = impl == GemmImpl::kTiledVec && out % 4 == 0 && in % 4 == 0;
+            gemm_tiled_batched_launch<false, true, false>(
+                n_models, g.delta_stride, g.param_stride, g.delta_stride, B, in, out,
+                g.delta + g.delta_off[l], g.params + g.w_off[l], g.delta + g.delta_off[l - 1],
+                nullptr, 0, false, vec_nt);
+            relu_mask_batched_kernel<<<(n_models * B * in + 255) / 256, 256>>>(
+                g.delta + g.delta_off[l - 1], g.act + g.act_off[l], B * in, n_models, g.delta_stride,
+                g.act_stride);
+            CUDA_CHECK(cudaGetLastError());
+          }
+        }
+      }
+      // DP-SGD: szum na średnim gradzie (delta ma /B), więc odchylenie to σC/B.
+      // Seed zależy od kroku optymalizacji: ten sam seed dla całego runu daje
+      // powtarzalność, ale kolejne batche dostają różne, niezależne wartości szumu.
+      if (cfg.dp) {
+        gpu_add_noise(g.grad, (int)g.param_stride, n_models,
+                      cfg.noise_multiplier * cfg.clip_norm / B, seed, dp_step);
+        ++dp_step;
       }
       sgd_batched_kernel<<<(n_models * (int)g.param_stride + 255) / 256, 256>>>(
           g.params, g.grad, (int)g.param_stride, n_models, g.param_stride, cfg.lr);
       CUDA_CHECK(cudaGetLastError());
+      if (use_streams) {
+        // Zdarzenie końca compute jest rejestrowane asynchronicznie. Prefetch next
+        // wystartuje przed synchronizującym odczytem loss, więc H2D może nakryć compute.
+        CUDA_CHECK(cudaEventRecord(compute_done[buf], nullptr));
+        if (batch_index + 1 < n_batches) {
+          const int next = (batch_index + 1) % 2;
+          prefetch(batch_index + 1, next);
+          load_current(batch_index + 1, next);
+        }
+      }
       // loss per model to suma po próbkach batcha (atomicAdd w kernelu)
-      std::vector<float> lhost(n_models);
       CUDA_CHECK(cudaMemcpy(lhost.data(), g.loss, n_models * sizeof(float), cudaMemcpyDeviceToHost));
+      if (metrics) metrics->d2h_bytes += n_models * sizeof(float);
       for (int m = 0; m < n_models; ++m) loss_sum[m] += lhost[m];
     }
     // średni loss epoki = suma po wszystkich próbkach / rozmiar zbioru modelu
@@ -960,17 +1080,23 @@ std::vector<ShadowResult> train_shadow_batched_gpu_ids(const Dataset& ds, const 
   // Accuracy per model na CPU (referencja) po pobraniu wag.
   std::vector<float> back((size_t)n_models * g.param_stride);
   CUDA_CHECK(cudaMemcpy(back.data(), g.params, back.size() * sizeof(float), cudaMemcpyDeviceToHost));
+  if (metrics) metrics->d2h_bytes += back.size() * sizeof(float);
   if (out_params) *out_params = back;  // np. do scoringu LiRA w v6
-  for (int m = 0; m < n_models; ++m) {
-    Mlp mlp(dims);
-    std::copy(back.begin() + (size_t)m * g.param_stride, back.begin() + (size_t)(m + 1) * g.param_stride,
-              mlp.params.begin());
-    Workspace ws(mlp, cfg.batch);
-    results[m].train_acc = accuracy(mlp, ws, ds, members[m]);
-    results[m].test_acc = accuracy(mlp, ws, ds, split.test);
+  if (cfg.evaluate) {
+    for (int m = 0; m < n_models; ++m) {
+      Mlp mlp(dims);
+      std::copy(back.begin() + (size_t)m * g.param_stride,
+                back.begin() + (size_t)(m + 1) * g.param_stride, mlp.params.begin());
+      Workspace ws(mlp, cfg.batch);
+      results[m].train_acc = accuracy(mlp, ws, ds, members[m]);
+      results[m].test_acc = accuracy(mlp, ws, ds, split.test);
+    }
   }
   if (use_streams) {
+    CUDA_CHECK(cudaStreamSynchronize(nullptr));
     for (int b = 0; b < 2; ++b) {
+      CUDA_CHECK(cudaStreamSynchronize(copy_stream[b]));
+      CUDA_CHECK(cudaEventDestroy(compute_done[b]));
       CUDA_CHECK(cudaEventDestroy(copy_done[b]));
       CUDA_CHECK(cudaStreamDestroy(copy_stream[b]));
       CUDA_CHECK(cudaFreeHost(pinned_x[b]));
@@ -983,15 +1109,22 @@ std::vector<ShadowResult> train_shadow_batched_gpu_ids(const Dataset& ds, const 
 std::vector<ShadowResult> train_shadow_batched_gpu(const Dataset& ds, const Split& split,
                                                    int n_models, const std::vector<int>& dims,
                                                    const TrainConfig& cfg, uint64_t seed,
-                                                   GemmImpl impl) {
+                                                   GemmImpl impl, GpuRunMetrics* metrics) {
   std::vector<int> ids(n_models);
   for (int m = 0; m < n_models; ++m) ids[m] = m;
-  return train_shadow_batched_gpu_ids(ds, split, ids, dims, cfg, seed, impl, false, nullptr);
+  return train_shadow_batched_gpu_ids(ds, split, ids, dims, cfg, seed, impl, false, nullptr,
+                                      metrics);
 }
 
 ShadowResult train_shadow_gpu(const Dataset& ds, const Split& split, int model_id,
                               const std::vector<int>& dims, const TrainConfig& cfg, uint64_t seed,
                               GemmImpl impl) {
+  // Starsze API jedno-modelowe nie miało buforów DP. Delegujemy DP do poprawnej
+  // ścieżki batched zamiast po cichu trenować zwykłym SGD.
+  if (cfg.dp) {
+    const std::vector<int> ids{model_id};
+    return train_shadow_batched_gpu_ids(ds, split, ids, dims, cfg, seed, impl, false, nullptr).at(0);
+  }
   const std::vector<int> members = member_indices(split.pool, model_id, seed);
   auto rng = make_rng(seed, RngPurpose::kTrain, static_cast<uint32_t>(model_id));
 
@@ -1005,8 +1138,10 @@ ShadowResult train_shadow_gpu(const Dataset& ds, const Split& split, int model_i
 
   // Accuracy liczymy na CPU (referencja) — kopiujemy wytrenowane wagi z GPU na host.
   gpu_model_download(g, mlp);
-  Workspace ws(mlp, cfg.batch);
-  r.train_acc = accuracy(mlp, ws, ds, members);
-  r.test_acc = accuracy(mlp, ws, ds, split.test);
+  if (cfg.evaluate) {
+    Workspace ws(mlp, cfg.batch);
+    r.train_acc = accuracy(mlp, ws, ds, members);
+    r.test_acc = accuracy(mlp, ws, ds, split.test);
+  }
   return r;
 }

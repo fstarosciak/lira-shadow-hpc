@@ -3,6 +3,7 @@
 // Kolejne wersje zmieniają tylko implementację GEMM (GemmImpl) i epilogi —
 // logika treningu i konwencje (z mlp_cpu.hpp) zostają takie same.
 
+#include <cstddef>
 #include <cstdint>
 #include <random>
 #include <vector>
@@ -14,6 +15,26 @@
 
 // Wariant implementacji GEMM: v2 używa kNaive, v3 dokłada kafelkowanie (kTiled/kTiledVec).
 enum class GemmImpl { kNaive, kTiled, kTiledVec };
+
+// Pomiar nie zmienia algorytmu: liczniki opisują kopie zgłoszone do CUDA, a VRAM jest
+// różnicą cudaMemGetInfo przed/po alokacji aren (nie mylić z bajtami samej aren). Czasy
+// PCIe mierzy osobny tools/pcie_bench, żeby eventy nie serializowały pipeline'u treningu.
+// Metryki wypełnia batched path używany w M4; starsze API pojedynczego modelu ich nie przyjmuje.
+struct GpuRunMetrics {
+  int n_models = 0;
+  int max_batch = 0;
+  int use_streams = 0;
+  size_t vram_total_bytes = 0;
+  size_t vram_free_before_bytes = 0;
+  size_t vram_free_after_bytes = 0;
+  size_t arena_capacity_bytes = 0;
+  size_t arena_used_bytes = 0;
+  uint64_t h2d_bytes = 0;
+  uint64_t d2h_bytes = 0;
+  uint64_t d2d_bytes = 0;  // staging → aktywacje; to nie jest ruch PCIe
+};
+
+void print_gpu_metrics(const char* version, const GpuRunMetrics& metrics);
 
 // Model na GPU: parametry/gradient/aktywacje/delty w osobnych buforach urządzenia.
 // Offsety warstw liczone tak samo jak w Mlp/Workspace, żeby układ pamięci był spójny.
@@ -80,23 +101,29 @@ struct BatchedGpuModels {
   int* dims_dev = nullptr;             // [L+1]
 };
 
-BatchedGpuModels batched_gpu_create(const Mlp& proto, int n_models, int max_batch, Arena& arena);
+BatchedGpuModels batched_gpu_create(const Mlp& proto, int n_models, int max_batch, Arena& arena,
+                                    GpuRunMetrics* metrics = nullptr);
 
 // Trenuje n_models modeli shadow jednocześnie na GPU. Wyniki per model jak w v0/v2/v3.
 std::vector<ShadowResult> train_shadow_batched_gpu(const Dataset& ds, const Split& split,
                                                    int n_models, const std::vector<int>& dims,
                                                    const TrainConfig& cfg, uint64_t seed,
-                                                   GemmImpl impl);
+                                                   GemmImpl impl, GpuRunMetrics* metrics = nullptr);
 
 // v6: jak train_shadow_batched_gpu, ale dla wskazanej listy modeli (do podziału CPU/GPU)
 // i opcjonalnie z pinned memory + 2 streamami + double buffering (overlap H2D z compute).
-// Zwraca wyniki w kolejności model_ids.
+// Zwraca wyniki w kolejności model_ids. Metryki są opcjonalne także przy out_params.
 std::vector<ShadowResult> train_shadow_batched_gpu_ids(const Dataset& ds, const Split& split,
                                                        const std::vector<int>& model_ids,
                                                        const std::vector<int>& dims,
                                                        const TrainConfig& cfg, uint64_t seed,
                                                        GemmImpl impl, bool use_streams,
-                                                       std::vector<float>* out_params = nullptr);
+                                                       std::vector<float>* out_params = nullptr,
+                                                       GpuRunMetrics* metrics = nullptr);
+
+// Dodaje świeży szum Gaussa do gradientu; step to numer kroku optymalizacji.
+// Eksponowane także dla testu powtarzalności i różnicy między kolejnymi krokami.
+void gpu_add_noise(float* grad, int n, int n_models, float sigma_c, uint64_t seed, uint64_t step);
 
 // Ghost norm (DP-SGD): norm2[m*B+i] = ||g_i||² = Σ_l (||a_i^l||²·||δ_i^l||² + ||δ_i^l||²).
 // Eksponowane dla testów (test_kernels porównuje z jawnym iloczynem zewnętrznym na CPU).

@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <initializer_list>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -22,7 +23,10 @@ struct Experiment {
   uint64_t seed = 0;
 };
 
-inline Experiment parse_experiment(const Args& args) {
+inline Experiment parse_experiment(const Args& args, std::initializer_list<const char*> extra = {}) {
+  args.reject_unknown({"data", "models", "pool", "test", "hidden", "epochs", "batch", "lr",
+                       "verbose", "eval", "dp", "noise", "clip", "seed"},
+                      extra);
   Experiment e;
   e.data_path = args.get("data", "data/dataset_purchase");
   e.n_models = args.get_int("models", 4);
@@ -33,6 +37,7 @@ inline Experiment parse_experiment(const Args& args) {
   e.train.batch = args.get_int("batch", 128);
   e.train.lr = args.get_float("lr", 0.05f);
   e.train.verbose = args.get_int("verbose", 0) != 0;
+  e.train.evaluate = args.get_int("eval", 1) != 0;
   e.train.dp = args.get_int("dp", 0) != 0;
   e.train.noise_multiplier = args.get_float("noise", 1.0f);
   e.train.clip_norm = args.get_float("clip", 1.0f);
@@ -41,7 +46,9 @@ inline Experiment parse_experiment(const Args& args) {
   // Walidacja tutaj, a nie w pętli: wyjątek rzucony wewnątrz `omp parallel` kończy program
   // (std::terminate), więc złe parametry muszą zostać złapane przed regionem równoległym.
   bool ok = e.n_models > 0 && e.pool_size >= 2 && e.test_size > 0 && e.train.epochs >= 0 &&
-            e.train.batch > 0 && e.train.lr > 0.0f && !e.hidden.empty();
+            e.train.batch > 0 && e.train.lr > 0.0f && !e.hidden.empty() &&
+            (!e.train.dp || (e.train.epochs > 0 && e.train.noise_multiplier >= 0.0f &&
+                             e.train.clip_norm > 0.0f));
   for (int h : e.hidden) ok = ok && h > 0;
   if (!ok) throw std::invalid_argument("niepoprawne parametry eksperymentu");
   return e;
@@ -61,8 +68,9 @@ inline void print_experiment(const char* version, const Experiment& e, const Dat
   std::printf("[%s] models=%d pool=%d test=%d dims=", version, e.n_models, e.pool_size,
               e.test_size);
   for (int d : model_dims(e, ds)) std::printf("%d ", d);
-  std::printf("epochs=%d batch=%d lr=%g seed=%llu\n", e.train.epochs, e.train.batch, e.train.lr,
-              static_cast<unsigned long long>(e.seed));
+  std::printf("epochs=%d batch=%d lr=%g seed=%llu eval=%d dp=%d\n", e.train.epochs, e.train.batch,
+              e.train.lr, static_cast<unsigned long long>(e.seed), static_cast<int>(e.train.evaluate),
+              static_cast<int>(e.train.dp));
 }
 
 // Ostatnia linia `RESULT,...` jest dla skryptów w bench/ (łatwo ją wyciągnąć grepem).
@@ -75,5 +83,5 @@ inline void print_results(const char* version, const std::vector<ShadowResult>& 
   }
   std::printf("[%s] trening: %.2f s (%.2f s / model)\n", version, train_seconds,
               train_seconds / results.size());
-  std::printf("RESULT,%s,%zu,%d,%.4f\n", version, results.size(), threads, train_seconds);
+  std::printf("RESULT,%s,%zu,%d,%.6f\n", version, results.size(), threads, train_seconds);
 }

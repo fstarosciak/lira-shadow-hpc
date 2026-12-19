@@ -37,7 +37,10 @@ int main(int argc, char** argv) {
     CpuTimer train_timer;
     TrainConfig cfg = e.train;
     cfg.verbose = cfg.verbose;  // loss[0] per epoka
-    results = train_shadow_batched_gpu(ds, split, e.n_models, dims, cfg, e.seed, GemmImpl::kTiledVec);
+    GpuRunMetrics metrics;
+    results = train_shadow_batched_gpu(ds, split, e.n_models, dims, cfg, e.seed,
+                                       GemmImpl::kTiledVec, &metrics);
+    print_gpu_metrics("v4", metrics);
     print_results("v4", results, 1, train_timer.seconds());
     return 0;
   } catch (const std::exception& ex) {
