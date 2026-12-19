@@ -1,8 +1,8 @@
-cmake_minimum_required(VERSION 3.18)  # 3.18: wsparcie CMAKE_CUDA_ARCHITECTURES
+cmake_minimum_required(VERSION 3.18)  # 3.18: CMAKE_CUDA_ARCHITECTURES support
 
-# Ustawienia kompilatorów muszą być PRZED project(), bo project() je wykrywa.
-# CUDA 12.4 (serwer) obsługuje gcc ≤ 13, a domyślny gcc na Debianie 13 to 14 → wymuszamy g++-13.
-# C++ też kompilujemy g++-13, żeby cały projekt budował jeden kompilator.
+# Compiler settings must be BEFORE project(), because project() detects them.
+# CUDA 12.4 (server) supports gcc ≤ 13, and the default gcc on Debian 13 is 14 → we force g++-13.
+# We also compile C++ with g++-13 so the whole project builds with one compiler.
 set(CMAKE_CXX_COMPILER g++-13 CACHE STRING "")
 set(CMAKE_CUDA_HOST_COMPILER g++-13 CACHE STRING "")
 set(CMAKE_CUDA_ARCHITECTURES 61 CACHE STRING "")  # GTX 1070 = Pascal, compute capability 6.1
@@ -14,24 +14,24 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_CUDA_STANDARD 17)
 if(NOT CMAKE_BUILD_TYPE)
-  set(CMAKE_BUILD_TYPE Release)  # Release = -O3 -DNDEBUG; pomiary zawsze na Release
+  set(CMAKE_BUILD_TYPE Release)  # Release = -O3 -DNDEBUG; measurements always on Release
 endif()
 add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra>")
-# -lineinfo: mapowanie SASS → linie źródła w Nsight Compute, bez spowalniania kodu (w odróżnieniu od -G).
+# -lineinfo: SASS → source line mapping in Nsight Compute, without slowing down the code (unlike -G).
 add_compile_options("$<$<COMPILE_LANGUAGE:CUDA>:-lineinfo>")
 
 find_package(OpenMP REQUIRED)
 
-# ---------- wspólny kod CPU ----------
+# ---------- common CPU code ----------
 add_library(common STATIC common/dataset.cpp common/mlp_cpu.cpp common/rdp.cpp)
 target_include_directories(common PUBLIC common)
 
-# ---------- wspólny kod GPU ----------
+# ---------- common GPU code ----------
 add_library(common_gpu STATIC common/mlp_gpu.cu common/memory/vram.cu)
 target_include_directories(common_gpu PUBLIC common)
 target_link_libraries(common_gpu PUBLIC common curand)
 
-# ---------- wersje ----------
+# ---------- versions ----------
 add_executable(v0 versions/v0/main.cpp)
 target_link_libraries(v0 PRIVATE common)
 
@@ -54,18 +54,18 @@ add_executable(v6 versions/v6/main.cu)
 target_link_libraries(v6 PRIVATE common common_gpu OpenMP::OpenMP_CXX)
 target_compile_options(v6 PRIVATE "$<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-fopenmp>")
 
-# ---------- narzędzia ----------
+# ---------- tools ----------
 add_executable(hello tools/hello.cu)
 target_include_directories(hello PRIVATE common)
-# Target OpenMP::OpenMP_CXX daje flagi kompilacji tylko plikom C++, więc dla .cu
-# przekazujemy -fopenmp do kompilatora hosta ręcznie (linkowanie bierzemy z targetu).
+# The OpenMP::OpenMP_CXX target gives compile flags only to C++ files, so for .cu
+# we pass -fopenmp to the host compiler manually (linking comes from the target).
 target_compile_options(hello PRIVATE "$<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-fopenmp>")
 target_link_libraries(hello PRIVATE OpenMP::OpenMP_CXX)
 
 add_executable(pcie_bench tools/pcie_bench.cu)
 target_include_directories(pcie_bench PRIVATE common)
 
-# ---------- testy (ctest) ----------
+# ---------- tests (ctest) ----------
 enable_testing()
 foreach(t test_dataset test_mlp_cpu test_memory test_rdp test_args)
   add_executable(${t} tests/${t}.cpp)

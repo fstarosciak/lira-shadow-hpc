@@ -1,4 +1,4 @@
-// T0.2 — testy narzędzi CUDA: DeviceBuffer (kopie, przenoszenie), GpuTimer, CUDA_CHECK.
+// T0.2 — CUDA utilities tests: DeviceBuffer (copies, moves), GpuTimer, CUDA_CHECK.
 
 #include <utility>
 #include <vector>
@@ -39,7 +39,7 @@ static void test_move() {
   int* raw = a.data();
   DeviceBuffer<int> b(std::move(a));
   CHECK(b.data() == raw && b.size() == 16);
-  CHECK(a.data() == nullptr && a.size() == 0);  // NOLINT: celowo sprawdzamy stan po move
+  CHECK(a.data() == nullptr && a.size() == 0);  // NOLINT: intentionally checking post-move state
 
   DeviceBuffer<int> c(4);
   c = std::move(b);

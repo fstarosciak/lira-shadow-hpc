@@ -1,8 +1,8 @@
 #pragma once
-// Arena allocator GPU: JEDEN duży cudaMalloc na starcie, potem bump-pointer
-// z wyrównaniem do 256 B (alignment wymagany przez float4 i współczesne kernele).
-// reset() wraca na początek — idealne na epokę: bufory workspace żyją tylko w epoce.
-// Zasada z PROJEKT.md: żadnych cudaMalloc/cudaFree w pętli treningowej.
+// GPU arena allocator: ONE big cudaMalloc at startup, then a bump-pointer
+// with 256 B alignment (alignment required by float4 and modern kernels).
+// reset() returns to the beginning — ideal for an epoch: workspace buffers live only within an epoch.
+// Rule: no cudaMalloc/cudaFree in the training loop.
 
 #include <cstddef>
 
@@ -13,15 +13,15 @@ class Arena {
   explicit Arena(size_t bytes) : capacity_(bytes) {
     if (capacity_ > 0) CUDA_CHECK(cudaMalloc(&base_, capacity_));
   }
-  ~Arena() { cudaFree(base_); }  // destruktor nie może rzucać
+  ~Arena() { cudaFree(base_); }  // the destructor must not throw
   Arena(const Arena&) = delete;
   Arena& operator=(const Arena&) = delete;
 
-  // Zwraca wskaźnik device lub rzuca, gdy się nie zmieściło (budżet pilnujemy sami).
+  // Returns a device pointer or fails when it does not fit (we enforce the budget ourselves).
   void* allocate(size_t bytes) {
-    const size_t aligned = (used_ + 255) & ~size_t(255);  // wyrównanie 256 B
+    const size_t aligned = (used_ + 255) & ~size_t(255);  // 256 B alignment
     if (aligned + bytes > capacity_) {
-      std::fprintf(stderr, "Arena: brak miejsca (chciano %zu, wolne %zu)\n", bytes,
+      std::fprintf(stderr, "Arena: out of space (requested %zu, free %zu)\n", bytes,
                    capacity_ - aligned);
       std::exit(EXIT_FAILURE);
     }

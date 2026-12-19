@@ -1,6 +1,6 @@
 #pragma once
-// Wspólna konfiguracja i raportowanie dla wszystkich wersji (v0..vN), żeby każda wersja
-// różniła się tylko tym, co faktycznie zmienia (sposób liczenia), a nie parsowaniem argumentów.
+// Shared configuration and reporting for all versions (v0..vN), so that each version
+// differs only in what actually changes (the computation method), not in argument parsing.
 
 #include <cstdint>
 #include <cstdio>
@@ -16,9 +16,9 @@
 struct Experiment {
   std::string data_path;
   int n_models = 0;
-  int pool_size = 0;  // każdy model trenuje na połowie puli
+  int pool_size = 0;  // each model trains on half of the pool
   int test_size = 0;
-  std::vector<int> hidden;  // szerokości warstw ukrytych, np. {256} albo {512,256}
+  std::vector<int> hidden;  // hidden layer widths, e.g. {256} or {512,256}
   TrainConfig train;
   uint64_t seed = 0;
 };
@@ -43,14 +43,14 @@ inline Experiment parse_experiment(const Args& args, std::initializer_list<const
   e.train.clip_norm = args.get_float("clip", 1.0f);
   e.seed = static_cast<uint64_t>(args.get_int("seed", 42));
 
-  // Walidacja tutaj, a nie w pętli: wyjątek rzucony wewnątrz `omp parallel` kończy program
-  // (std::terminate), więc złe parametry muszą zostać złapane przed regionem równoległym.
+  // Validation here, not in the loop: an exception thrown inside `omp parallel` terminates
+  // the program (std::terminate), so bad parameters must be caught before the parallel region.
   bool ok = e.n_models > 0 && e.pool_size >= 2 && e.test_size > 0 && e.train.epochs >= 0 &&
             e.train.batch > 0 && e.train.lr > 0.0f && !e.hidden.empty() &&
             (!e.train.dp || (e.train.epochs > 0 && e.train.noise_multiplier >= 0.0f &&
                              e.train.clip_norm > 0.0f));
   for (int h : e.hidden) ok = ok && h > 0;
-  if (!ok) throw std::invalid_argument("niepoprawne parametry eksperymentu");
+  if (!ok) throw std::invalid_argument("invalid experiment parameters");
   return e;
 }
 
@@ -73,7 +73,7 @@ inline void print_experiment(const char* version, const Experiment& e, const Dat
               static_cast<int>(e.train.dp));
 }
 
-// Ostatnia linia `RESULT,...` jest dla skryptów w bench/ (łatwo ją wyciągnąć grepem).
+// The last `RESULT,...` line is for scripts in bench/ (easy to extract with grep).
 inline void print_results(const char* version, const std::vector<ShadowResult>& results,
                           int threads, double train_seconds) {
   for (size_t m = 0; m < results.size(); ++m) {
@@ -81,7 +81,7 @@ inline void print_results(const char* version, const std::vector<ShadowResult>& 
     std::printf("model %3zu  loss %.4f  train_acc %.4f  test_acc %.4f\n", m, r.loss, r.train_acc,
                 r.test_acc);
   }
-  std::printf("[%s] trening: %.2f s (%.2f s / model)\n", version, train_seconds,
+  std::printf("[%s] training: %.2f s (%.2f s / model)\n", version, train_seconds,
               train_seconds / results.size());
   std::printf("RESULT,%s,%zu,%d,%.6f\n", version, results.size(), threads, train_seconds);
 }

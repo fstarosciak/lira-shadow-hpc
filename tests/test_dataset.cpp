@@ -1,4 +1,4 @@
-// Testy loadera Purchase-100 na małym sztucznym pliku (nie wymagają pobrania danych).
+// Purchase-100 loader tests on a small synthetic file (no data download required).
 
 #include <algorithm>
 #include <filesystem>
@@ -16,14 +16,14 @@ static void test_csv_and_cache() {
   {
     std::ofstream out(csv);
     out << "1,0,1,1,0\n"
-        << "3,1,1,0,0\r\n"  // koniec linii z Windows też ma działać
+        << "3,1,1,0,0\r\n"  // Windows line ending should also work
         << "2,0,0,0,1\n";
   }
   const Dataset ds = load_purchase100_csv(csv.string());
   CHECK(ds.n == 3);
   CHECK(ds.n_features == 4);
   CHECK(ds.n_classes == 3);
-  CHECK((ds.y == std::vector<int32_t>{0, 2, 1}));  // etykiety przesunięte 1..3 → 0..2
+  CHECK((ds.y == std::vector<int32_t>{0, 2, 1}));  // labels shifted 1..3 → 0..2
   CHECK((ds.x == std::vector<uint8_t>{0, 1, 1, 0, 1, 1, 0, 0, 0, 0, 0, 1}));
 
   const fs::path cache = fs::temp_directory_path() / "p100_test.bin";
@@ -47,15 +47,15 @@ static void test_split_and_membership() {
   const Split s = make_split(1000, 400, 100, 42);
   CHECK(s.pool.size() == 400 && s.test.size() == 100);
   std::set<int> pool(s.pool.begin(), s.pool.end());
-  CHECK(pool.size() == 400);  // bez duplikatów
-  for (int t : s.test) CHECK(pool.count(t) == 0);  // test rozłączny z pulą
+  CHECK(pool.size() == 400);  // no duplicates
+  for (int t : s.test) CHECK(pool.count(t) == 0);  // test disjoint from pool
 
   const std::vector<int> m0 = member_indices(s.pool, 0, 42);
   const std::vector<int> m1 = member_indices(s.pool, 1, 42);
   CHECK(m0.size() == 200);
   for (int i : m0) CHECK(pool.count(i) == 1);
-  CHECK(m0 == member_indices(s.pool, 0, 42));  // deterministyczne
-  CHECK(m0 != m1);                             // różne modele → różne podzbiory
+  CHECK(m0 == member_indices(s.pool, 0, 42));  // deterministic
+  CHECK(m0 != m1);                             // different models → different subsets
 }
 
 int main() {

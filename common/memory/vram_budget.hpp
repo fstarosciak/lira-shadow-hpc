@@ -1,12 +1,12 @@
 #pragma once
-// Budżet VRAM: czyste funkcje liczące, ile pamięci GPU zajmuje konfiguracja
-// (bez alokowania czegokolwiek) — można więc najpierw policzyć, a potem zdecydować,
-// ile modeli shadow zmieści się naraz w dostępnym VRAM (cel: ~7.5 GB na GTX 1070 8 GB).
+// VRAM budget: pure functions computing how much GPU memory a configuration occupies
+// (without allocating anything) — so one can first compute, then decide
+// how many shadow models fit at once in the available VRAM (goal: ~7.5 GB on a GTX 1070 8 GB).
 
 #include <cstddef>
 #include <vector>
 
-// Bajty na parametry (i tyle samo na gradient) modelu o danych wymiarach.
+// Bytes for the parameters (and the same amount for the gradient) of a model with the given dimensions.
 inline size_t mlp_param_bytes(const std::vector<int>& dims) {
   size_t n = 0;
   for (size_t l = 0; l + 1 < dims.size(); ++l)
@@ -14,7 +14,7 @@ inline size_t mlp_param_bytes(const std::vector<int>& dims) {
   return n * sizeof(float);
 }
 
-// Bajty na workspace jednego modelu przy batchu max_batch: aktywacje + delty + etykiety.
+// Bytes for one model's workspace at batch max_batch: activations + deltas + labels.
 inline size_t mlp_workspace_bytes(const std::vector<int>& dims, int max_batch) {
   size_t act = 0, delta = 0;
   for (size_t l = 0; l < dims.size(); ++l) act += (size_t)max_batch * dims[l];
@@ -22,14 +22,14 @@ inline size_t mlp_workspace_bytes(const std::vector<int>& dims, int max_batch) {
   return (act + delta) * sizeof(float) + (size_t)max_batch * sizeof(int);
 }
 
-// Bajty na bufor batcha wejściowego (float) — w batched multi-model każdy model ma własny.
+// Bytes for the input batch buffer (float) — in batched multi-model each model has its own.
 inline size_t batch_input_bytes(const std::vector<int>& dims, int max_batch) {
   return (size_t)max_batch * dims[0] * sizeof(float) + (size_t)max_batch * sizeof(int);
 }
 
-// Dokładny budżet batched path: params+grad, act+delta+labels, norm2+clip, loss,
-// tablice wskaźników/wymiarów i wyrównanie 256 B dla 11 alokacji. Wejście jest już w act[0],
-// więc nie doliczamy go drugi raz; streamy dokładają dopiero dwa stagingi X+Y.
+// Exact batched path budget: params+grad, act+delta+labels, norm2+clip, loss,
+// pointer/dimension arrays and 256 B alignment for 11 allocations. The input is already in act[0],
+// so we do not count it a second time; streams only add two X+Y stagings.
 inline size_t mlp_batched_per_model_bytes(const std::vector<int>& dims, int max_batch,
                                           bool use_streams = false) {
   const size_t per_model = 2 * mlp_param_bytes(dims) + mlp_workspace_bytes(dims, max_batch) +
@@ -51,7 +51,7 @@ inline size_t mlp_batched_arena_bytes(const std::vector<int>& dims, int n_models
          (size_t)n_models * mlp_batched_per_model_bytes(dims, max_batch, use_streams);
 }
 
-// Maksymalna liczba modeli dla tej samej formuły, którą rezerwuje Arena (bez marginesu systemu).
+// Maximum number of models for the same formula that Arena reserves (without the system margin).
 inline int max_models_in_budget(size_t budget_bytes, const std::vector<int>& dims, int max_batch,
                                 bool use_streams = false) {
   const size_t fixed = mlp_batched_fixed_bytes(dims, use_streams);

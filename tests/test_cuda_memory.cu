@@ -1,4 +1,4 @@
-// Test arena allocatora na GPU: wyrównanie 256 B, reset, zachodzenie alokacji.
+// GPU arena allocator test: 256 B alignment, reset, allocation overlap.
 
 #include <cstdint>
 
@@ -18,7 +18,7 @@ int main() {
 
   float* a = arena.alloc<float>(100);
   float* b = arena.alloc<float>(3);
-  // wyrównanie 256 B: różnica adresów musi być wielokrotnością 256
+  // 256 B alignment: address difference must be a multiple of 256
   CHECK((reinterpret_cast<uintptr_t>(b) - reinterpret_cast<uintptr_t>(a)) % 256 == 0);
   CHECK(arena.used() >= 100 * sizeof(float) + 3 * sizeof(float));
 
@@ -34,12 +34,12 @@ int main() {
   arena.reset();
   CHECK(arena.used() == 0);
   float* c = arena.alloc<float>(10);
-  CHECK(c == a);  // po resecie pierwsza alokacja wraca na ten sam adres
+  CHECK(c == a);  // after reset the first allocation returns to the same address
 
-  // Przepełnienie: więcej niż pojemność musi zakończyć program — testujemy tylko
-  // że małe alokacje mieszczą się, duża wychodzi poza zakres ręcznie:
+  // Overflow: more than capacity must terminate the program — we only test
+  // that small allocations fit, a large one goes out of range manually:
   Arena small(512);
-  small.alloc<float>(128);  // 512 B — jeszcze OK
+  small.alloc<float>(128);  // 512 B — still OK
   CHECK(small.used() == 512);
   return finish_tests("test_cuda_memory");
 }

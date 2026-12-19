@@ -1,5 +1,5 @@
-// Testy referencyjnego MLP na CPU. Skoro to on będzie wzorcem dla kerneli GPU,
-// sam musi być sprawdzony niezależnie: GEMM z definicji, backward numerycznie.
+// Reference CPU MLP tests. Since it will be the reference for GPU kernels,
+// it must be verified independently: GEMM from definition, backward numerically.
 
 #include <cmath>
 #include <random>
@@ -16,13 +16,13 @@ static std::vector<float> random_vec(size_t n, std::mt19937_64& rng) {
   return v;
 }
 
-// Każdy wariant GEMM vs wzór z definicji, na niekwadratowych macierzach
-// (kwadratowe ukryłyby pomylone M/N/K).
+// Each GEMM variant vs the formula from definition, on non-square matrices
+// (square ones would hide swapped M/N/K).
 static void test_gemm() {
   std::mt19937_64 rng(1);
   const int M = 5, N = 7, K = 3;
-  const std::vector<float> A = random_vec(M * K, rng);   // [MxK], jako Aᵀ: [KxM]
-  const std::vector<float> B = random_vec(K * N, rng);   // [KxN], jako Bᵀ: [NxK]
+  const std::vector<float> A = random_vec(M * K, rng);   // [MxK], as Aᵀ: [KxM]
+  const std::vector<float> B = random_vec(K * N, rng);   // [KxN], as Bᵀ: [NxK]
   std::vector<float> C(M * N);
 
   gemm_nn(M, N, K, A.data(), B.data(), C.data());
@@ -33,7 +33,7 @@ static void test_gemm() {
       CHECK_CLOSE(C[i * N + j], ref, 1e-5);
     }
 
-  gemm_tn(M, N, K, A.data(), B.data(), C.data());  // A traktowane jako [KxM]
+  gemm_tn(M, N, K, A.data(), B.data(), C.data());  // A treated as [KxM]
   for (int i = 0; i < M; ++i)
     for (int j = 0; j < N; ++j) {
       double ref = 0;
@@ -41,7 +41,7 @@ static void test_gemm() {
       CHECK_CLOSE(C[i * N + j], ref, 1e-5);
     }
 
-  gemm_nt(M, N, K, A.data(), B.data(), C.data());  // B traktowane jako [NxK]
+  gemm_nt(M, N, K, A.data(), B.data(), C.data());  // B treated as [NxK]
   for (int i = 0; i < M; ++i)
     for (int j = 0; j < N; ++j) {
       double ref = 0;
@@ -50,13 +50,13 @@ static void test_gemm() {
     }
 }
 
-// Gradient check: pochodna z backward vs różnica centralna (L(p+ε) - L(p-ε)) / 2ε.
-// Sprawdza każdy parametr sieci 2-warstwowej, więc obejmuje wszystkie ścieżki backward.
+// Gradient check: derivative from backward vs central difference (L(p+ε) - L(p-ε)) / 2ε.
+// Checks every parameter of a 2-layer network, so it covers all backward paths.
 static void test_gradient_check() {
   std::mt19937_64 rng(7);
   Mlp mlp({7, 5, 4});
   init_he(mlp, rng);
-  // Niezerowe biasy — żeby gradient biasów był testowany w nietrywialnym punkcie.
+  // Non-zero biases — so that the bias gradient is tested at a non-trivial point.
   for (int l = 0; l < mlp.num_layers(); ++l)
     for (int j = 0; j < mlp.dims[l + 1]; ++j) mlp.b(l)[j] = 0.1f * (j + 1);
 
@@ -74,7 +74,7 @@ static void test_gradient_check() {
     forward(mlp, ws, B);
     return static_cast<double>(softmax_xent_grad(mlp, ws, B));
   };
-  // ε = 1e-2: przy float mniejsze ε daje duży błąd zaokrąglenia w różnicy L(p+ε) - L(p-ε).
+  // ε = 1e-2: with float, smaller ε gives large rounding error in the difference L(p+ε) - L(p-ε).
   const float eps = 1e-2f;
   for (size_t p = 0; p < mlp.params.size(); ++p) {
     const float orig = mlp.params[p];
@@ -88,8 +88,8 @@ static void test_gradient_check() {
   }
 }
 
-// Sanity treningu: sieć musi zapamiętać małe zbiory z losowymi etykietami (overfit).
-// Jeśli tego nie potrafi, coś jest zepsute w forward/backward/SGD.
+// Training sanity: the network must memorize small datasets with random labels (overfit).
+// If it cannot, something is broken in forward/backward/SGD.
 static void test_overfit_small() {
   std::mt19937_64 rng(3);
   Dataset ds;

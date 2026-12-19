@@ -1,4 +1,4 @@
-// Raport VRAM z cudaMemGetInfo + wypis budżetu dla konfiguracji.
+// VRAM report from cudaMemGetInfo + budget printout for a configuration.
 
 #include <cstdio>
 
@@ -15,8 +15,8 @@ void print_vram_budget(const char* version, size_t free_bytes, size_t total_byte
   const size_t per_model = mlp_batched_per_model_bytes(dims, max_batch, use_streams);
   const size_t required = mlp_batched_arena_bytes(dims, n_models, max_batch, use_streams);
   const int fits = max_models_in_budget(free_bytes, dims, max_batch, use_streams);
-  std::printf("[%s] VRAM: wolne %.2f GB / całkowite %.2f GB; per model %.2f MB; models=%d arena %.2f MB; "
-              "zmieści się max %d modeli\n",
+  std::printf("[%s] VRAM: free %.2f GB / total %.2f GB; per model %.2f MB; models=%d arena %.2f MB; "
+              "max %d models fit\n",
               version, free_bytes / 1e9, total_bytes / 1e9, per_model / 1e6, n_models,
               required / 1e6, fits);
 }

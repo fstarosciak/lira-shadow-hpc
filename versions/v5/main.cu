@@ -1,6 +1,6 @@
-// v5 — DP-SGD na GPU (batched jak v4): ghost norm (bez materializacji per-sample gradientów)
-// + fused clip + szum gaussowski (cuRAND Philox) + update. Epsilon liczy accountant RDP.
-// Użycie: ./v5 --models 8 --epochs 30 --dp 1 --noise 1.0 --clip 1.0
+// v5 — DP-SGD on GPU (batched like v4): ghost norm (without materializing per-sample gradients)
+// + fused clip + Gaussian noise (cuRAND Philox) + update. Epsilon computed by the RDP accountant.
+// Usage: ./v5 --models 8 --epochs 30 --dp 1 --noise 1.0 --clip 1.0
 
 #include <algorithm>
 #include <cmath>
@@ -28,7 +28,7 @@ int main(int argc, char** argv) {
     const Dataset ds = load_purchase100(e.data_path);
     const Split split = make_split(ds.n, e.pool_size, e.test_size, e.seed);
     print_experiment("v5", e, ds);
-    std::printf("[v5] GPU: %s, wczytanie danych: %.2f s, dp=%d noise=%.2f clip=%.2f\n", prop.name,
+    std::printf("[v5] GPU: %s, data loading: %.2f s, dp=%d noise=%.2f clip=%.2f\n", prop.name,
                 load_timer.seconds(), (int)e.train.dp, e.train.noise_multiplier, e.train.clip_norm);
     if (e.train.dp) {
       const int train_size = e.pool_size / 2;
@@ -37,11 +37,11 @@ int main(int argc, char** argv) {
       const long steps = static_cast<long>(e.train.epochs) *
                          ((train_size + accounting_batch - 1) / accounting_batch);
       if (e.train.noise_multiplier == 0.0f) {
-        std::printf("[v5] RDP accountant: q=%.4f sigma=0 steps=%ld -> epsilon=inf (brak szumu)\n", q,
+        std::printf("[v5] RDP accountant: q=%.4f sigma=0 steps=%ld -> epsilon=inf (no noise)\n", q,
                     steps);
       } else {
         const double eps = rdp_epsilon(q, e.train.noise_multiplier, steps, 1e-5);
-        // Trening używa shufflowanych mini-batchy; accountant Poissona jest przybliżeniem.
+        // Training uses shuffled mini-batches; the Poisson accountant is an approximation.
         std::printf("[v5] RDP accountant: q=%.4f sigma=%.2f steps=%ld -> epsilon=%.2f "
                     "(delta=1e-5, poisson-approx)\n",
                     q, e.train.noise_multiplier, steps, eps);
@@ -62,7 +62,7 @@ int main(int argc, char** argv) {
     print_results("v5", results, 1, train_timer.seconds());
     return 0;
   } catch (const std::exception& ex) {
-    std::fprintf(stderr, "błąd: %s\n", ex.what());
+    std::fprintf(stderr, "error: %s\n", ex.what());
     return 1;
   }
 }

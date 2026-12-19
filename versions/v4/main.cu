@@ -1,6 +1,6 @@
-// v4 — batched multi-model: wszystkie modele shadow w jednym launchu kerneli
-// (blockIdx.z = model), wagi w ciągłym buforze, bufory z jednej areny (T2.2),
-// fused epilog bias+ReLU w GEMM (T2.5). Wyniki muszą zgadzać się z v0/v2/v3.
+// v4 — batched multi-model: all shadow models in a single kernel launch
+// (blockIdx.z = model), weights in a contiguous buffer, buffers from one arena (T2.2),
+// fused bias+ReLU epilog in GEMM (T2.5). Results must match v0/v2/v3.
 
 #include <cstdio>
 #include <exception>
@@ -25,7 +25,7 @@ int main(int argc, char** argv) {
     const Dataset ds = load_purchase100(e.data_path);
     const Split split = make_split(ds.n, e.pool_size, e.test_size, e.seed);
     print_experiment("v4", e, ds);
-    std::printf("[v4] GPU: %s (sm_%d%d, %d SM), wczytanie danych: %.2f s\n", prop.name,
+    std::printf("[v4] GPU: %s (sm_%d%d, %d SM), data loading: %.2f s\n", prop.name,
                 prop.major, prop.minor, prop.multiProcessorCount, load_timer.seconds());
 
     const std::vector<int> dims = model_dims(e, ds);
@@ -36,7 +36,7 @@ int main(int argc, char** argv) {
     std::vector<ShadowResult> results(e.n_models);
     CpuTimer train_timer;
     TrainConfig cfg = e.train;
-    cfg.verbose = cfg.verbose;  // loss[0] per epoka
+    cfg.verbose = cfg.verbose;  // loss[0] per epoch
     GpuRunMetrics metrics;
     results = train_shadow_batched_gpu(ds, split, e.n_models, dims, cfg, e.seed,
                                        GemmImpl::kTiledVec, &metrics);
@@ -44,7 +44,7 @@ int main(int argc, char** argv) {
     print_results("v4", results, 1, train_timer.seconds());
     return 0;
   } catch (const std::exception& ex) {
-    std::fprintf(stderr, "błąd: %s\n", ex.what());
+    std::fprintf(stderr, "error: %s\n", ex.what());
     return 1;
   }
 }

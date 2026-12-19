@@ -1,6 +1,6 @@
 #pragma once
-// Zegar ścienny dla kodu CPU. steady_clock, bo jest monotoniczny
-// (system_clock może skakać przy synchronizacji czasu).
+// Wall-clock timer for CPU code. steady_clock, because it is monotonic
+// (system_clock can jump during time synchronization).
 
 #include <chrono>
 

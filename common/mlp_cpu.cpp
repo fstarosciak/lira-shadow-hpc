@@ -9,8 +9,8 @@
 #include "rng.hpp"
 
 // ---------- GEMM ----------
-// Kolejność pętli dobrana tak, żeby najgłębsza pętla szła po CIĄGŁEJ pamięci (wiersz B i C).
-// Wtedy dostęp jest sekwencyjny (dobry dla cache) i kompilator wektoryzuje ją (SIMD).
+// Loop order chosen so that the innermost loop runs over CONTIGUOUS memory (rows of B and C).
+// Then access is sequential (good for cache) and the compiler vectorizes it (SIMD).
 
 void gemm_nn(int M, int N, int K, const float* A, const float* B, float* C) {
   std::fill(C, C + M * N, 0.0f);
@@ -25,7 +25,7 @@ void gemm_nn(int M, int N, int K, const float* A, const float* B, float* C) {
 }
 
 void gemm_tn(int M, int N, int K, const float* A, const float* B, float* C) {
-  // C[i][j] = Σ_k A[k][i] · B[k][j] — pętla po k na zewnątrz, bo A jest "transponowane".
+  // C[i][j] = Σ_k A[k][i] · B[k][j] — loop over k on the outside, because A is "transposed".
   std::fill(C, C + M * N, 0.0f);
   for (int k = 0; k < K; ++k) {
     const float* b_row = B + k * N;
@@ -38,7 +38,7 @@ void gemm_tn(int M, int N, int K, const float* A, const float* B, float* C) {
 }
 
 void gemm_nt(int M, int N, int K, const float* A, const float* B, float* C) {
-  // C[i][j] = Σ_k A[i][k] · B[j][k] — iloczyn skalarny dwóch wierszy, oba ciągłe w pamięci.
+  // C[i][j] = Σ_k A[i][k] · B[j][k] — dot product of two rows, both contiguous in memory.
   for (int i = 0; i < M; ++i) {
     const float* a_row = A + i * K;
     for (int j = 0; j < N; ++j) {
@@ -53,10 +53,10 @@ void gemm_nt(int M, int N, int K, const float* A, const float* B, float* C) {
 // ---------- Model ----------
 
 Mlp::Mlp(std::vector<int> layer_dims) : dims(std::move(layer_dims)) {
-  if (dims.size() < 2) throw std::invalid_argument("MLP potrzebuje co najmniej 2 wymiarów");
+  if (dims.size() < 2) throw std::invalid_argument("MLP needs at least 2 dimensions");
   size_t offset = 0;
   for (int l = 0; l < num_layers(); ++l) {
-    if (dims[l] <= 0 || dims[l + 1] <= 0) throw std::invalid_argument("wymiar warstwy <= 0");
+    if (dims[l] <= 0 || dims[l + 1] <= 0) throw std::invalid_argument("layer dimension <= 0");
     w_off.push_back(offset);
     offset += static_cast<size_t>(dims[l]) * dims[l + 1];
     b_off.push_back(offset);
@@ -92,7 +92,7 @@ void forward(const Mlp& mlp, Workspace& ws, int B) {
     float* z = ws.act[l + 1].data();
     gemm_nn(B, out, in, ws.act[l].data(), mlp.W(l), z);  // Z = A · W
     const float* bias = mlp.b(l);
-    const bool relu = (l < L - 1);  // ostatnia warstwa zostaje jako logity
+    const bool relu = (l < L - 1);  // last layer stays as logits
     for (int i = 0; i < B; ++i) {
       for (int j = 0; j < out; ++j) {
         float v = z[i * out + j] + bias[j];
@@ -103,8 +103,8 @@ void forward(const Mlp& mlp, Workspace& ws, int B) {
 }
 
 float softmax_xent_grad(const Mlp& mlp, Workspace& ws, int B) {
-  // Dla softmax + cross-entropy gradient po logitach ma prostą postać: dL/dz = (p - onehot) / B.
-  // Dzielimy przez B, bo loss to średnia po batchu.
+  // For softmax + cross-entropy the gradient w.r.t. logits has a simple form: dL/dz = (p - onehot) / B.
+  // We divide by B because the loss is the mean over the batch.
   const int L = mlp.num_layers();
   const int C = mlp.dims[L];
   const float* logits = ws.act[L].data();
@@ -112,7 +112,7 @@ float softmax_xent_grad(const Mlp& mlp, Workspace& ws, int B) {
   double loss_sum = 0.0;
   for (int i = 0; i < B; ++i) {
     const float* z = logits + i * C;
-    // Odejmujemy max przed exp — stabilność numeryczna (bez tego exp(100) = inf).
+    // We subtract max before exp — numerical stability (without this exp(100) = inf).
     const float z_max = *std::max_element(z, z + C);
     float sum_exp = 0.0f;
     for (int j = 0; j < C; ++j) sum_exp += std::exp(z[j] - z_max);
@@ -136,15 +136,15 @@ void backward(const Mlp& mlp, Workspace& ws, int B) {
 
     gemm_tn(in, out, B, ws.act[l].data(), d, dW);  // dW = Aᵀ · dZ
 
-    // db = suma dZ po batchu. Zerowanie pętlą, nie std::fill: przy -O3 gcc 13 nie umie udowodnić,
-    // że out > 0, i zgłasza fałszywe -Wstringop-overflow dla fill(db, db + out).
+    // db = sum of dZ over the batch. Zeroing with a loop, not std::fill: at -O3 gcc 13 cannot prove
+    // that out > 0 and reports a false -Wstringop-overflow for fill(db, db + out).
     for (int j = 0; j < out; ++j) db[j] = 0.0f;
     for (int i = 0; i < B; ++i)
       for (int j = 0; j < out; ++j) db[j] += d[i * out + j];
 
     if (l > 0) {
-      // dA = dZ · Wᵀ, potem pochodna ReLU. act[l] = ReLU(z), więc act > 0 ⇔ z > 0
-      // → nie musimy osobno przechowywać z.
+      // dA = dZ · Wᵀ, then the ReLU derivative. act[l] = ReLU(z), so act > 0 ⇔ z > 0
+      // → we don't need to store z separately.
       float* d_prev = ws.delta[l - 1].data();
       gemm_nt(B, in, out, d, mlp.W(l), d_prev);
       const float* a = ws.act[l].data();
@@ -157,8 +157,8 @@ void backward(const Mlp& mlp, Workspace& ws, int B) {
 
 namespace {
 
-// DP wymaga normy ze wszystkich warstw przed clippingiem. Najpierw liczymy same delty;
-// gradienty policzymy dopiero po przeskalowaniu delt przez wspólny współczynnik c_i.
+// DP requires the norm across all layers before clipping. First we compute only the deltas;
+// gradients are computed only after rescaling the deltas by the common factor c_i.
 void backward_deltas_for_dp(const Mlp& mlp, Workspace& ws, int B) {
   for (int l = mlp.num_layers() - 1; l > 0; --l) {
     const int in = mlp.dims[l];
@@ -189,8 +189,8 @@ void backward_dp(const Mlp& mlp, Workspace& ws, int B, const TrainConfig& cfg,
                  std::mt19937_64& rng) {
   backward_deltas_for_dp(mlp, ws, B);
 
-  // delta zawiera już dzielenie przez B (gradient średni). Dlatego norma prawdziwego
-  // gradientu per próbka to B*sqrt(norm2), a próg w jednostkach delta to C/B.
+  // delta already contains the division by B (mean gradient). Therefore the true per-sample
+  // gradient norm is B*sqrt(norm2), and the threshold in delta units is C/B.
   for (int i = 0; i < B; ++i) {
     double norm2 = 0.0;
     for (int l = 0; l < mlp.num_layers(); ++l) {
@@ -214,7 +214,7 @@ void backward_dp(const Mlp& mlp, Workspace& ws, int B, const TrainConfig& cfg,
 
   gradients_from_deltas_for_dp(mlp, ws, B);
 
-  // Szum jest dodawany do średniego gradientu i musi być świeży w każdym kroku.
+  // Noise is added to the mean gradient and must be fresh at every step.
   if (cfg.noise_multiplier > 0.0f) {
     std::normal_distribution<float> noise(
         0.0f, cfg.noise_multiplier * cfg.clip_norm / static_cast<float>(B));
@@ -246,19 +246,19 @@ double accuracy(const Mlp& mlp, Workspace& ws, const Dataset& ds, const std::vec
   return static_cast<double>(correct) / idx.size();
 }
 
-// ---------- Trening ----------
+// ---------- Training ----------
 
 float train_model(Mlp& mlp, Workspace& ws, const Dataset& ds, std::vector<int> train_idx,
                   const TrainConfig& cfg, std::mt19937_64& rng) {
-  if (train_idx.empty()) throw std::invalid_argument("pusty zbiór treningowy");
+  if (train_idx.empty()) throw std::invalid_argument("empty training set");
   if (cfg.dp && (cfg.clip_norm <= 0.0f || cfg.noise_multiplier < 0.0f))
-    throw std::invalid_argument("DP wymaga clip > 0 i noise >= 0");
+    throw std::invalid_argument("DP requires clip > 0 and noise >= 0");
   float epoch_loss = 0.0f;
   for (int epoch = 0; epoch < cfg.epochs; ++epoch) {
-    std::shuffle(train_idx.begin(), train_idx.end(), rng);  // nowa kolejność batchy co epokę
+    std::shuffle(train_idx.begin(), train_idx.end(), rng);  // new batch order each epoch
     double loss_sum = 0.0;
     for (size_t start = 0; start < train_idx.size(); start += cfg.batch) {
-      // Ostatni batch może być mniejszy — wszystkie funkcje przyjmują B, więc nic nie gubimy.
+      // The last batch may be smaller — all functions take B, so nothing is lost.
       const int B = static_cast<int>(std::min<size_t>(cfg.batch, train_idx.size() - start));
       gather_batch(ds, train_idx.data() + start, B, ws.act[0].data(), ws.labels.data());
       forward(mlp, ws, B);

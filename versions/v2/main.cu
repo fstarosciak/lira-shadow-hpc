@@ -1,6 +1,6 @@
-// v2 — naiwny baseline na GPU: te same kroki co v0, ale forward/backward/SGD jako naiwne
-// kernele CUDA (jeden wątek na element GEMM, synchroniczne memcpy batchy).
-// Cel v2: poprawność vs CPU (testy) + profil Nsight jako punkt odniesienia dla v3.
+// v2 — naive GPU baseline: same steps as v0, but forward/backward/SGD as naive
+// CUDA kernels (one thread per GEMM element, synchronous batch memcpy).
+// Goal of v2: correctness vs CPU (tests) + Nsight profile as a reference point for v3.
 
 #include <cstdio>
 #include <exception>
@@ -24,7 +24,7 @@ int main(int argc, char** argv) {
     const Dataset ds = load_purchase100(e.data_path);
     const Split split = make_split(ds.n, e.pool_size, e.test_size, e.seed);
     print_experiment("v2", e, ds);
-    std::printf("[v2] GPU: %s (sm_%d%d, %d SM), wczytanie danych: %.2f s\n", prop.name,
+    std::printf("[v2] GPU: %s (sm_%d%d, %d SM), data loading: %.2f s\n", prop.name,
                 prop.major, prop.minor, prop.multiProcessorCount, load_timer.seconds());
 
     const std::vector<int> dims = model_dims(e, ds);
@@ -39,7 +39,7 @@ int main(int argc, char** argv) {
     print_results("v2", results, 1, train_timer.seconds());
     return 0;
   } catch (const std::exception& ex) {
-    std::fprintf(stderr, "błąd: %s\n", ex.what());
+    std::fprintf(stderr, "error: %s\n", ex.what());
     return 1;
   }
 }

@@ -12,7 +12,7 @@
 
 namespace {
 
-// Nagłówek pliku cache. magic chroni przed wczytaniem przypadkowego pliku.
+// Cache file header. magic protects against loading an arbitrary file.
 struct CacheHeader {
   char magic[8];
   int32_t n;
@@ -21,22 +21,22 @@ struct CacheHeader {
 };
 constexpr char kMagic[8] = "P100v1";
 
-// Parsuje "63,0,1,0,..." do `row`. Ręcznie (strtol), bo stringstream jest kilka razy wolniejszy.
+// Parses "63,0,1,0,..." into `row`. Manually (strtol), because stringstream is several times slower.
 void parse_csv_ints(const std::string& line, std::vector<int>& row) {
   row.clear();
   const char* p = line.c_str();
   while (true) {
     char* end = nullptr;
     const long value = std::strtol(p, &end, 10);
-    if (end == p) throw std::runtime_error("niepoprawny wiersz CSV: " + line.substr(0, 40));
+    if (end == p) throw std::runtime_error("invalid CSV row: " + line.substr(0, 40));
     row.push_back(static_cast<int>(value));
     p = end;
     if (*p == ',') {
       ++p;
-    } else if (*p == '\0' || *p == '\r') {  // \r: plik z końcami linii Windows
+    } else if (*p == '\0' || *p == '\r') {  // \r: file with Windows line endings
       return;
     } else {
-      throw std::runtime_error("nieoczekiwany znak w CSV: " + line.substr(0, 40));
+      throw std::runtime_error("unexpected character in CSV: " + line.substr(0, 40));
     }
   }
 }
@@ -45,7 +45,7 @@ void parse_csv_ints(const std::string& line, std::vector<int>& row) {
 
 Dataset load_purchase100_csv(const std::string& csv_path) {
   std::ifstream in(csv_path);
-  if (!in) throw std::runtime_error("nie mogę otworzyć " + csv_path);
+  if (!in) throw std::runtime_error("cannot open " + csv_path);
 
   Dataset ds;
   std::string line;
@@ -56,27 +56,27 @@ Dataset load_purchase100_csv(const std::string& csv_path) {
     const int n_features = static_cast<int>(row.size()) - 1;
     if (ds.n == 0) ds.n_features = n_features;
     if (n_features != ds.n_features || n_features <= 0) {
-      throw std::runtime_error("różna liczba kolumn w wierszu " + std::to_string(ds.n + 1));
+      throw std::runtime_error("different column count in row " + std::to_string(ds.n + 1));
     }
-    // W pliku etykiety są 1..100, u nas 0..99 (indeks wyjścia sieci).
+    // In the file labels are 1..100, on our side 0..99 (network output index).
     ds.y.push_back(row[0] - 1);
     for (int j = 1; j <= n_features; ++j) {
-      if (row[j] != 0 && row[j] != 1) throw std::runtime_error("cecha nie jest binarna");
+      if (row[j] != 0 && row[j] != 1) throw std::runtime_error("feature is not binary");
       ds.x.push_back(static_cast<uint8_t>(row[j]));
     }
     ++ds.n;
   }
-  if (ds.n == 0) throw std::runtime_error("pusty plik " + csv_path);
+  if (ds.n == 0) throw std::runtime_error("empty file " + csv_path);
 
   const auto [min_it, max_it] = std::minmax_element(ds.y.begin(), ds.y.end());
-  if (*min_it < 0) throw std::runtime_error("etykieta < 1 w pliku CSV");
+  if (*min_it < 0) throw std::runtime_error("label < 1 in CSV file");
   ds.n_classes = *max_it + 1;
   return ds;
 }
 
 void save_cache(const Dataset& ds, const std::string& cache_path) {
   std::ofstream out(cache_path, std::ios::binary);
-  if (!out) throw std::runtime_error("nie mogę zapisać " + cache_path);
+  if (!out) throw std::runtime_error("cannot write " + cache_path);
   CacheHeader h{};
   std::memcpy(h.magic, kMagic, sizeof(kMagic));
   h.n = ds.n;
@@ -86,17 +86,17 @@ void save_cache(const Dataset& ds, const std::string& cache_path) {
   out.write(reinterpret_cast<const char*>(ds.x.data()), static_cast<std::streamsize>(ds.x.size()));
   out.write(reinterpret_cast<const char*>(ds.y.data()),
             static_cast<std::streamsize>(ds.y.size() * sizeof(int32_t)));
-  if (!out) throw std::runtime_error("błąd zapisu " + cache_path);
+  if (!out) throw std::runtime_error("write error " + cache_path);
 }
 
 Dataset load_cache(const std::string& cache_path) {
   std::ifstream in(cache_path, std::ios::binary);
-  if (!in) throw std::runtime_error("nie mogę otworzyć " + cache_path);
+  if (!in) throw std::runtime_error("cannot open " + cache_path);
   CacheHeader h{};
   in.read(reinterpret_cast<char*>(&h), sizeof(h));
   if (!in || std::memcmp(h.magic, kMagic, sizeof(kMagic)) != 0 || h.n <= 0 ||
       h.n_features <= 0 || h.n_classes <= 0) {
-    throw std::runtime_error("niepoprawny plik cache " + cache_path);
+    throw std::runtime_error("invalid cache file " + cache_path);
   }
   Dataset ds;
   ds.n = h.n;
@@ -107,7 +107,7 @@ Dataset load_cache(const std::string& cache_path) {
   in.read(reinterpret_cast<char*>(ds.x.data()), static_cast<std::streamsize>(ds.x.size()));
   in.read(reinterpret_cast<char*>(ds.y.data()),
           static_cast<std::streamsize>(ds.y.size() * sizeof(int32_t)));
-  if (!in) throw std::runtime_error("ucięty plik cache " + cache_path);
+  if (!in) throw std::runtime_error("truncated cache file " + cache_path);
   return ds;
 }
 
@@ -131,7 +131,7 @@ void gather_batch(const Dataset& ds, const int* idx, int batch, float* x_out, in
 
 Split make_split(int n, int pool_size, int test_size, uint64_t seed) {
   if (pool_size <= 0 || test_size <= 0 || pool_size + test_size > n) {
-    throw std::runtime_error("pool + test musi być w zakresie 1.." + std::to_string(n));
+    throw std::runtime_error("pool + test must be within 1.." + std::to_string(n));
   }
   std::vector<int> all(n);
   std::iota(all.begin(), all.end(), 0);

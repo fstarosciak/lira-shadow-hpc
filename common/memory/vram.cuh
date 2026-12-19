@@ -1,5 +1,5 @@
 #pragma once
-// Interfejs raportu VRAM (implementacja w vram.cu — wymaga CUDA runtime).
+// VRAM report interface (implementation in vram.cu — requires the CUDA runtime).
 
 #include <cstddef>
 #include <vector>

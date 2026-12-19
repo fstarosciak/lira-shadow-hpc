@@ -1,4 +1,4 @@
-// T0.1 — sprawdzenie środowiska na PC: GPU widoczne, kernel się wykonuje, OpenMP widzi rdzenie.
+// T0.1 — environment check on PC: GPU visible, kernel executes, OpenMP sees the cores.
 
 #include <omp.h>
 
@@ -18,15 +18,15 @@ int main() {
   CUDA_CHECK(cudaGetDeviceCount(&device_count));
   cudaDeviceProp prop{};
   CUDA_CHECK(cudaGetDeviceProperties(&prop, 0));
-  std::printf("GPU: %s, sm_%d%d, %.1f GiB VRAM, %d SM (urządzeń: %d)\n", prop.name, prop.major,
+  std::printf("GPU: %s, sm_%d%d, %.1f GiB VRAM, %d SM (devices: %d)\n", prop.name, prop.major,
               prop.minor, prop.totalGlobalMem / double(1 << 30), prop.multiProcessorCount,
               device_count);
   if (prop.major * 10 + prop.minor != 61) {
-    std::printf("UWAGA: build jest pod sm_61 (GTX 1070), a to GPU ma inną architekturę\n");
+    std::printf("WARNING: build is for sm_61 (GTX 1070), but this GPU has a different architecture\n");
   }
 
-  // Uruchamiamy prawdziwy kernel i sprawdzamy wynik — sama nazwa GPU nie dowodzi,
-  // że kod skompilowany pod sm_61 faktycznie się wykonuje.
+  // We run a real kernel and check the result — the GPU name alone does not prove
+  // that code compiled for sm_61 actually executes.
   const int n = 1000;
   DeviceBuffer<int> d_out(n);
   write_thread_ids<<<(n + 255) / 256, 256>>>(d_out.data(), n);
@@ -35,8 +35,8 @@ int main() {
   d_out.copy_to_host(out.data());
   bool ok = true;
   for (int i = 0; i < n; ++i) ok = ok && out[i] == i;
-  std::printf("Kernel: %s\n", ok ? "OK" : "BŁĄD");
+  std::printf("Kernel: %s\n", ok ? "OK" : "ERROR");
 
-  std::printf("OpenMP: %d wątków\n", omp_get_max_threads());
+  std::printf("OpenMP: %d threads\n", omp_get_max_threads());
   return ok ? 0 : 1;
 }

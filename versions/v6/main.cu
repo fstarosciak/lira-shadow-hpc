@@ -1,9 +1,9 @@
-// v6 — system: część modeli na GPU (pinned + 2 streamy + double buffering, overlap H2D
-// z compute), część na CPU (OpenMP) — oba zasoby liczą JEDNOCZEŚNIE (wymóg przedmiotu).
-// `--gpu-models K` = ile modeli idzie na GPU, reszta na CPU. `--lira 1` = leave-one-out
-// LiRA (AUC, TPR@0.1%FPR) na `--probe N` próbkach puli; wymaga wszystkich modeli na GPU,
-// bo scoring potrzebuje wag każdego modelu. `--streams 0` wyłącza pipeline H2D/compute.
-// Wyniki treningu jak w v0..v5.
+// v6 — system: some models on GPU (pinned + 2 streams + double buffering, H2D overlap
+// with compute), some on CPU (OpenMP) — both resources compute SIMULTANEOUSLY (course requirement).
+// `--gpu-models K` = how many models go to GPU, the rest to CPU. `--lira 1` = leave-one-out
+// LiRA (AUC, TPR@0.1%FPR) on `--probe N` pool samples; requires all models on GPU,
+// because scoring needs each model's weights. `--streams 0` disables the H2D/compute pipeline.
+// Training results as in v0..v5.
 
 #include <omp.h>
 
@@ -38,29 +38,29 @@ void fit_gaussian(const std::vector<double>& values, double& mean, double& varia
   variance = 0.0;
   for (double v : values) variance += (v - mean) * (v - mean);
   variance /= values.size();
-  // Przy małej liczbie shadow modeli wariancja może wyjść zerowa; floor zapobiega inf/NaN.
+  // With a small number of shadow models the variance can come out zero; the floor prevents inf/NaN.
   variance = std::max(variance, 1e-6);
 }
 
-// LiRA online w wariancie leave-one-out po modelach shadow. Dla targetu (model, próbka)
-// rozkłady IN/OUT budujemy wyłącznie z POZOSTAŁYCH modeli, a score to log-iloraz
-// wiarygodności logitu prawdziwej klasy. Etykietą jest członkostwo próbki w targetcie.
+// Online LiRA in the leave-one-out variant over shadow models. For a target (model, sample)
+// we build the IN/OUT distributions exclusively from the REMAINING models, and the score is
+// the log-likelihood ratio of the true-class logit. The label is the sample's membership in the target.
 void lira_score(const Dataset& ds, const Split& split, const std::vector<int>& dims,
                 const std::vector<float>& params, int n_models, int batch, uint64_t seed,
                 int n_probe) {
-  if (n_models < 4) throw std::invalid_argument("LiRA leave-one-out wymaga co najmniej 4 modeli");
-  if (n_probe <= 0) throw std::invalid_argument("probe musi być > 0");
+  if (n_models < 4) throw std::invalid_argument("LiRA leave-one-out requires at least 4 models");
+  if (n_probe <= 0) throw std::invalid_argument("probe must be > 0");
   const size_t pstride = [&] {
     size_t s = 0;
     for (size_t l = 0; l + 1 < dims.size(); ++l) s += (size_t)dims[l] * dims[l + 1] + dims[l + 1];
     return s;
   }();
   if (params.size() != static_cast<size_t>(n_models) * pstride)
-    throw std::invalid_argument("LiRA: niezgodny rozmiar wag modeli");
+    throw std::invalid_argument("LiRA: model weight size mismatch");
 
   std::vector<Mlp> models;
   models.reserve(n_models);
-  std::vector<std::vector<int>> members(n_models);  // posortowane — do binary_search
+  std::vector<std::vector<int>> members(n_models);  // sorted — for binary_search
   for (int m = 0; m < n_models; ++m) {
     members[m] = member_indices(split.pool, m, seed);
     std::sort(members[m].begin(), members[m].end());
@@ -91,14 +91,14 @@ void lira_score(const Dataset& ds, const Split& split, const std::vector<int>& d
       in_values.clear();
       out_values.clear();
       for (int k = 0; k < n_models; ++k) {
-        if (k == target) continue;  // leave-one-out: target nie buduje własnych rozkładów
+        if (k == target) continue;  // leave-one-out: target does not build its own distributions
         if (is_member[k][p])
           in_values.push_back(logits[k][p]);
         else
           out_values.push_back(logits[k][p]);
       }
-      // Przy małej liczbie modeli dopuszczamy jedną obserwację; fit_gaussian stosuje
-      // wtedy jawny floor wariancji. Puste grupy nie mogą zostać użyte do scoringu.
+      // With a small number of models we allow a single observation; fit_gaussian then applies
+      // an explicit variance floor. Empty groups cannot be used for scoring.
       if (in_values.empty() || out_values.empty()) continue;
       double mean_in, var_in, mean_out, var_out;
       fit_gaussian(in_values, mean_in, var_in);
@@ -113,11 +113,11 @@ void lira_score(const Dataset& ds, const Split& split, const std::vector<int>& d
     }
   }
   if (score_in.empty() || score_out.empty())
-    throw std::runtime_error("LiRA: za mało modeli/próbek do zbudowania rozkładów IN/OUT");
+    throw std::runtime_error("LiRA: too few models/samples to build IN/OUT distributions");
 
   std::sort(score_in.begin(), score_in.end());
   std::sort(score_out.begin(), score_out.end());
-  // AUC Mann–Whitney z poprawnym traktowaniem remisów (0.5 za parę remisową).
+  // Mann–Whitney AUC with correct tie handling (0.5 for a tied pair).
   double auc = 0.0;
   for (double si : score_in) {
     const auto lo = std::lower_bound(score_out.begin(), score_out.end(), si);
@@ -125,7 +125,7 @@ void lira_score(const Dataset& ds, const Split& split, const std::vector<int>& d
     auc += static_cast<double>(lo - score_out.begin()) + 0.5 * static_cast<double>(hi - lo);
   }
   auc /= static_cast<double>(score_in.size()) * score_out.size();
-  // TPR@0.1%FPR: próg jest kwantylem 99.9% wyników próbek OUT.
+  // TPR@0.1%FPR: the threshold is the 99.9% quantile of OUT sample scores.
   const size_t qindex = std::min(
       score_out.size() - 1,
       static_cast<size_t>(0.999 * static_cast<double>(score_out.size() - 1)));
@@ -148,12 +148,12 @@ int main(int argc, char** argv) {
     const bool use_streams = args.get_int("streams", 1) != 0;
     const int probe = args.get_int("probe", 2000);
     if (gpu_models < 0 || gpu_models > e.n_models)
-      throw std::invalid_argument("gpu-models poza zakresem");
-    if (probe <= 0) throw std::invalid_argument("probe musi być > 0");
+      throw std::invalid_argument("gpu-models out of range");
+    if (probe <= 0) throw std::invalid_argument("probe must be > 0");
     if (lira && gpu_models != e.n_models)
-      throw std::invalid_argument("--lira 1 wymaga wszystkich modeli na GPU (--gpu-models = --models)");
+      throw std::invalid_argument("--lira 1 requires all models on GPU (--gpu-models = --models)");
     if (lira && e.n_models < 4)
-      throw std::invalid_argument("--lira 1 wymaga co najmniej 4 modeli");
+      throw std::invalid_argument("--lira 1 requires at least 4 models");
 
     cudaDeviceProp prop{};
     CUDA_CHECK(cudaGetDeviceProperties(&prop, 0));
@@ -162,7 +162,7 @@ int main(int argc, char** argv) {
     const Dataset ds = load_purchase100(e.data_path);
     const Split split = make_split(ds.n, e.pool_size, e.test_size, e.seed);
     print_experiment("v6", e, ds);
-    std::printf("[v6] GPU: %s, wczytanie: %.2f s, wątki OpenMP: %d, gpu_models=%d cpu_models=%d\n",
+    std::printf("[v6] GPU: %s, loading: %.2f s, OpenMP threads: %d, gpu_models=%d cpu_models=%d\n",
                 prop.name, load_timer.seconds(), omp_get_max_threads(), gpu_models,
                 e.n_models - gpu_models);
     if (e.train.dp) {
@@ -172,11 +172,11 @@ int main(int argc, char** argv) {
       const long steps = static_cast<long>(e.train.epochs) *
                          ((train_size + accounting_batch - 1) / accounting_batch);
       if (e.train.noise_multiplier == 0.0f) {
-        std::printf("[v6] RDP accountant: q=%.4f sigma=0 steps=%ld epsilon=inf (brak szumu)\n", q,
+        std::printf("[v6] RDP accountant: q=%.4f sigma=0 steps=%ld epsilon=inf (no noise)\n", q,
                     steps);
       } else {
         const double eps = rdp_epsilon(q, e.train.noise_multiplier, steps, 1e-5);
-        // Trening używa shufflowanych mini-batchy; accountant Poissona jest przybliżeniem.
+        // Training uses shuffled mini-batches; the Poisson accountant is an approximation.
         std::printf("[v6] RDP accountant: q=%.4f sigma=%.2f steps=%ld epsilon=%.2f "
                     "delta=1e-5 poisson-approx\n",
                     q, e.train.noise_multiplier, steps, eps);
@@ -192,7 +192,7 @@ int main(int argc, char** argv) {
     for (int m = 0; m < gpu_models; ++m) gpu_ids[m] = m;
 
     CpuTimer train_timer;
-    // Oba zasoby naraz: sekcja GPU (streamy) i sekcja CPU (OpenMP) startują równolegle.
+    // Both resources at once: the GPU section (streams) and the CPU section (OpenMP) start in parallel.
 #pragma omp parallel sections
     {
 #pragma omp section
@@ -225,7 +225,7 @@ int main(int argc, char** argv) {
       lira_score(ds, split, dims, gpu_params, gpu_models, e.train.batch, e.seed, probe);
     return 0;
   } catch (const std::exception& ex) {
-    std::fprintf(stderr, "błąd: %s\n", ex.what());
+    std::fprintf(stderr, "error: %s\n", ex.what());
     return 1;
   }
 }

@@ -1,6 +1,6 @@
-// v3 — kafelkowany GEMM na GPU (shared memory 64x64x16, register blocking 4x4,
-// opcjonalnie float4). Domyślnie trenuje z GemmImpl::kTiledVec; `--bench 1` drukuje
-// tabelę GFLOP/s (naiwny vs kafelkowany vs kafelkowany+float4) dla kształtów z treningu.
+// v3 — tiled GEMM on GPU (shared memory 64x64x16, register blocking 4x4,
+// optional float4). Trains with GemmImpl::kTiledVec by default; `--bench 1` prints
+// a GFLOP/s table (naive vs tiled vs tiled+float4) for the shapes used in training.
 
 #include <cstdio>
 #include <exception>
@@ -23,8 +23,8 @@ static const char* impl_name(GemmImpl impl) {
 }
 
 static void run_bench() {
-  // Kształty występujące w treningu MLP 600-256-100 przy batch=128:
-  //   forward:  (B, 256, 600) i (B, 100, 256)
+  // Shapes occurring in MLP 600-256-100 training with batch=128:
+  //   forward:  (B, 256, 600) and (B, 100, 256)
   //   dW:       (600, 256, B) tn, (256, 100, B) tn
   //   dA:       (B, 600, 256) nt, (B, 256, 100) nt
   struct Shape { char variant; int M, N, K; };
@@ -57,7 +57,7 @@ int main(int argc, char** argv) {
     const Dataset ds = load_purchase100(e.data_path);
     const Split split = make_split(ds.n, e.pool_size, e.test_size, e.seed);
     print_experiment("v3", e, ds);
-    std::printf("[v3] GPU: %s (sm_%d%d, %d SM), wczytanie danych: %.2f s\n", prop.name,
+    std::printf("[v3] GPU: %s (sm_%d%d, %d SM), data loading: %.2f s\n", prop.name,
                 prop.major, prop.minor, prop.multiProcessorCount, load_timer.seconds());
 
     const std::vector<int> dims = model_dims(e, ds);
@@ -72,7 +72,7 @@ int main(int argc, char** argv) {
     print_results("v3", results, 1, train_timer.seconds());
     return 0;
   } catch (const std::exception& ex) {
-    std::fprintf(stderr, "błąd: %s\n", ex.what());
+    std::fprintf(stderr, "error: %s\n", ex.what());
     return 1;
   }
 }

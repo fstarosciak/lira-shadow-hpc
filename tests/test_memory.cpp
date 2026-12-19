@@ -1,5 +1,5 @@
-// Testy budżetu VRAM (czyste funkcje, bez GPU) + arena na CPU nie testowana tutaj
-// (arena wymaga CUDA — patrz test_cuda_memory.cu).
+// VRAM budget tests (pure functions, no GPU) + CPU arena not tested here
+// (arena requires CUDA — see test_cuda_memory.cu).
 
 #include <vector>
 
@@ -8,16 +8,16 @@
 
 int main() {
   const std::vector<int> dims{600, 256, 100};
-  // Mlp 600-256-100: W0 600*256 + b0 256 + W1 256*100 + b1 100 = 179 556 floatów
+  // Mlp 600-256-100: W0 600*256 + b0 256 + W1 256*100 + b1 100 = 179,556 floats
   CHECK(mlp_param_bytes(dims) == 179556 * sizeof(float));
 
-  // Workspace przy batch=128: act = 128*(600+256+100), delta = 128*(256+100), labels 128 int
+  // Workspace at batch=128: act = 128*(600+256+100), delta = 128*(256+100), labels 128 int
   const size_t expect_ws =
       (128 * (600 + 256 + 100) + 128 * (256 + 100)) * sizeof(float) + 128 * sizeof(int);
   CHECK(mlp_workspace_bytes(dims, 128) == expect_ws);
 
-  // Batched arena: wejście jest w act[0], więc nie ma drugiego batch_input_bytes.
-  // Dopiero norm2+clip, loss, metadane i wyrównania są doliczane osobno.
+  // Batched arena: input is in act[0], so there is no second batch_input_bytes.
+  // Only norm2+clip, loss, metadata and alignments are added separately.
   const size_t per_model = 2 * mlp_param_bytes(dims) + expect_ws +
                            128 * 2 * sizeof(float) + sizeof(float);
   const size_t fixed = 2 * 2 * sizeof(void*) + 3 * sizeof(int) + 256 * 11;

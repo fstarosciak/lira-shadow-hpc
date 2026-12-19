@@ -1,7 +1,7 @@
 #pragma once
-// Pomiar czasu na GPU przez cudaEvent. Zegar CPU nie nadaje się do mierzenia kerneli,
-// bo launch jest asynchroniczny — CPU wraca od razu, a kernel liczy się dalej.
-// Eventy są rejestrowane w strumieniu GPU, więc mierzą faktyczny czas wykonania na urządzeniu.
+// GPU timing via cudaEvent. The CPU clock is not suitable for measuring kernels,
+// because the launch is asynchronous — the CPU returns immediately while the kernel keeps computing.
+// Events are recorded in the GPU stream, so they measure the actual execution time on the device.
 
 #include "cuda_check.cuh"
 
@@ -20,7 +20,7 @@ class GpuTimer {
 
   void start(cudaStream_t stream = nullptr) { CUDA_CHECK(cudaEventRecord(start_, stream)); }
 
-  // Czeka na zakończenie pracy do eventu stop i zwraca czas w milisekundach.
+  // Waits until the work up to the stop event finishes and returns the time in milliseconds.
   float stop_ms(cudaStream_t stream = nullptr) {
     CUDA_CHECK(cudaEventRecord(stop_, stream));
     CUDA_CHECK(cudaEventSynchronize(stop_));

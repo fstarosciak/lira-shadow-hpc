@@ -1,7 +1,7 @@
 #pragma once
-// Każde wywołanie CUDA API przechodzi przez CUDA_CHECK (zasada z PROJEKT.md, sekcja 2).
-// Błąd CUDA jest dla nas zawsze fatalny → wypisujemy plik:linia i kończymy program.
-// Po uruchomieniu kernela: CUDA_CHECK(cudaGetLastError()) łapie błędy konfiguracji launcha.
+// Every CUDA API call goes through CUDA_CHECK.
+// A CUDA error is always fatal for us → we print file:line and terminate the program.
+// After a kernel launch: CUDA_CHECK(cudaGetLastError()) catches launch configuration errors.
 
 #include <cstdio>
 #include <cstdlib>

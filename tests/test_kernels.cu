@@ -1,7 +1,7 @@
-// Testy kerneli GPU vs referencja CPU (mlp_cpu.cpp), tolerancja względna ~1e-4 (zasada z PROJEKT.md).
-//  - 3 warianty GEMM (nieparzyste rozmiary, żeby wyłapać pomylone M/N/K),
+// GPU kernel tests vs CPU reference (mlp_cpu.cpp), relative tolerance ~1e-4.
+//  - 3 GEMM variants (odd sizes to catch swapped M/N/K),
 //  - softmax+cross-entropy vs softmax_xent_grad,
-//  - pełny krok treningu (forward+backward+SGD) GPU vs CPU na małym losowym zbiorze.
+//  - full training step (forward+backward+SGD) GPU vs CPU on a small random dataset.
 
 #include <algorithm>
 #include <cmath>
@@ -14,8 +14,8 @@
 #include "mlp_gpu.hpp"
 #include "rng.hpp"
 
-// Launchery GEMM są publiczne w mlp_gpu.hpp: test_gemm_variants wywołuje je bezpośrednio,
-// a testy forward/backward sprawdzają dodatkowo pełny krok treningu względem CPU.
+// GEMM launchers are public in mlp_gpu.hpp: test_gemm_variants calls them directly,
+// and forward/backward tests additionally check a full training step against CPU.
 
 namespace {
 
@@ -34,8 +34,8 @@ Dataset make_toy_dataset(int n, int features, int classes, uint64_t seed) {
 }
 
 void test_forward_backward_step(GemmImpl impl) {
-  // Mały model, 2 epoki, mały lr — wynik GPU i CPU powinny być bliskie (inna kolejność
-  // akumulacji w GEMM daje małe różnice rzędu epsilon, które nie kumulują się mocno).
+  // Small model, 2 epochs, small lr — GPU and CPU results should be close (different
+  // accumulation order in GEMM gives small epsilon-level differences that don't accumulate strongly).
   const std::vector<int> dims{16, 12, 7};
   Dataset ds = make_toy_dataset(64, 16, 7, 123);
   Split split;
@@ -54,7 +54,7 @@ void test_forward_backward_step(GemmImpl impl) {
   CHECK(std::fabs(rg.train_acc - rc.train_acc) < 0.05);
   CHECK(std::fabs(rg.test_acc - rc.test_acc) < 0.05);
 
-  // Dokładniejsze porównanie wag po treningu: osobny model, pobieramy params z GPU.
+  // More precise weight comparison after training: separate model, we fetch params from GPU.
   auto rng1 = make_rng(999, RngPurpose::kTrain, 0);
   auto rng2 = make_rng(999, RngPurpose::kTrain, 0);
   Mlp mlp_cpu(dims), mlp_gpu_h(dims);
@@ -72,8 +72,8 @@ void test_forward_backward_step(GemmImpl impl) {
 }
 
 void test_gemm_variants() {
-  // Losowe macierze, rozmiary celowo raz podzielne przez 4 (ścieżka float4),
-  // raz nieparzyste (ścieżka scalar z guardami) — obie muszą dać wynik jak CPU.
+  // Random matrices, sizes intentionally sometimes divisible by 4 (float4 path),
+  // sometimes odd (scalar path with guards) — both must match CPU results.
   struct Shape { int M, N, K; };
   const Shape shapes[] = {{128, 256, 600}, {37, 53, 29}, {16, 100, 256}, {128, 600, 128}};
   const GemmImpl impls[] = {GemmImpl::kTiled, GemmImpl::kTiledVec, GemmImpl::kNaive};
@@ -92,7 +92,7 @@ void test_gemm_variants() {
       dc.copy_to_host(c_gpu.data());
       gemm_nn(s.M, s.N, s.K, a.data(), b.data(), c_ref.data());
       for (size_t i = 0; i < c_gpu.size(); ++i) CHECK_CLOSE(c_gpu[i], c_ref[i], 1e-4);
-      // tn: A[K,M], wynik ten sam co nn przy transponowanym A
+      // tn: A[K,M], same result as nn with transposed A
       gemm_tn_gpu(s.M, s.N, s.K, da.data(), db.data(), dc.data(), impl);
       dc.copy_to_host(c_gpu.data());
       gemm_tn(s.M, s.N, s.K, a.data(), b.data(), c_ref.data());
@@ -107,7 +107,7 @@ void test_gemm_variants() {
 }
 
 void test_batched() {
-  // v4: 4 modele naraz na GPU vs po kolei na CPU — te same wagi startowe (RNG per model).
+  // v4: 4 models at once on GPU vs sequentially on CPU — same initial weights (RNG per model).
   const std::vector<int> dims{16, 12, 8};
   Dataset ds = make_toy_dataset(64, 16, 8, 321);
   Split split;
@@ -128,8 +128,8 @@ void test_batched() {
 }
 
 void test_ghost_norm() {
-  // Ghost norm vs jawny iloczyn zewnętrzny per próbka (CPU): g_i^W = a_i ⊗ δ_i,
-  // ||g_i^W||² = Σ_{p,q} (a_p·δ_q)², plus bias ||δ_i||². Per model i próbka.
+  // Ghost norm vs explicit outer product per sample (CPU): g_i^W = a_i ⊗ δ_i,
+  // ||g_i^W||² = Σ_{p,q} (a_p·δ_q)², plus bias ||δ_i||². Per model and sample.
   const std::vector<int> dims{4, 3, 2};
   const int L = 2, B = 3, n_models = 2;
   std::mt19937_64 rng(55);
@@ -175,7 +175,7 @@ void test_ghost_norm() {
       for (int l = 0; l < L; ++l) {
         const float* a = act_h.data() + (size_t)m * act_total + act_off[l] + (size_t)i * dims[l];
         const float* d = delta_h.data() + (size_t)m * delta_total + delta_off[l] + (size_t)i * dims[l + 1];
-        // jawny iloczyn zewnętrzny: Σ_{p,q} (a_p d_q)²
+        // explicit outer product: Σ_{p,q} (a_p d_q)²
         for (int p = 0; p < dims[l]; ++p)
           for (int q = 0; q < dims[l + 1]; ++q) expect += (double)(a[p] * d[q]) * (a[p] * d[q]);
         for (int q = 0; q < dims[l + 1]; ++q) expect += (double)d[q] * d[q];  // bias
@@ -185,8 +185,8 @@ void test_ghost_norm() {
 }
 
 void test_dp_clipping_matches_cpu() {
-  // Porównanie całego treningu z niezależną referencją CPU. noise=0 izoluje clipping;
-  // mały C wymusza aktywny clipping, a dwie epoki sprawdzają także kolejne batche.
+  // Comparison of the whole training against an independent CPU reference. noise=0 isolates clipping;
+  // small C forces active clipping, and two epochs also check subsequent batches.
   const std::vector<int> dims{600, 256, 100};
   Dataset ds = make_toy_dataset(32, 600, 100, 321);
   Split split;
@@ -264,7 +264,7 @@ void test_streams_match_sync() {
   for (int dp_mode = 0; dp_mode < 2; ++dp_mode) {
     TrainConfig cfg;
     cfg.epochs = 3;
-    cfg.batch = 4;  // 15 członków -> ostatni batch ma 3 próbki
+    cfg.batch = 4;  // 15 members -> last batch has 3 samples
     cfg.lr = 0.05f;
     cfg.evaluate = false;
     cfg.dp = dp_mode != 0;
@@ -284,8 +284,8 @@ void test_streams_match_sync() {
     for (size_t i = 0; i < sync_params.size(); ++i)
       CHECK_CLOSE(stream_params[i], sync_params[i], 1e-5);
 
-    // Niezależne wyliczenie bajtów: 15 członków/model/epokę, 4 batche (ostatni ma 3),
-    // setup H2D, początkowe wagi H2D, loss D2H co batch i końcowe wagi D2H.
+    // Independent byte calculation: 15 members/model/epoch, 4 batches (last has 3),
+    // setup H2D, initial weights H2D, loss D2H per batch and final weights D2H.
     const int L = static_cast<int>(dims.size()) - 1;
     size_t param_stride = 0;
     for (int l = 0; l < L; ++l)
@@ -316,7 +316,7 @@ void test_streams_match_sync() {
 }
 
 void test_dp_training_runs() {
-  // End-to-end sanity: DP-SGD (szum + clip) daje skończony loss i wyniki inne niż bez DP.
+  // End-to-end sanity: DP-SGD (noise + clip) gives finite loss and results different from non-DP.
   const std::vector<int> dims{16, 12, 8};
   Dataset ds = make_toy_dataset(64, 16, 8, 321);
   Split split;
@@ -333,7 +333,7 @@ void test_dp_training_runs() {
   auto dp = train_shadow_batched_gpu(ds, split, 2, dims, cfg, 999, GemmImpl::kTiledVec);
   for (int m = 0; m < 2; ++m) {
     CHECK(std::isfinite(dp[m].loss));
-    CHECK(dp[m].loss != plain[m].loss);  // szum faktycznie zmienia wynik
+    CHECK(dp[m].loss != plain[m].loss);  // noise actually changes the result
     CHECK(dp[m].train_acc >= 0.0 && dp[m].train_acc <= 1.0);
   }
 }
