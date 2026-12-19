@@ -14,7 +14,7 @@ OpenMP for the CPU side.
 > repetitions per configuration (1,210 raw data rows; 1,220 lines including 10 headers).
 > `results/m4_validation.csv` records the successful
 > completeness checks. Current CSVs, plots and the 10-page report were regenerated from these runs.
-> See `docs/raport.pdf` for methodology, results, and limitations, and `results/README.md`
+> See `docs/report.pdf` for methodology, results, and limitations, and `results/README.md`
 > for artifact conventions.
 > **The report author field still must be filled in before submission.**
 
@@ -97,7 +97,7 @@ interrupted rerun does not destroy the previous complete raw series. Then run lo
 
 ```bash
 python3 bench/analyze_m4.py results docs
-(cd docs && tectonic raport.tex)
+(cd docs && tectonic report.tex)
 ```
 
 The analysis refuses publication unless all ten raw files exist, every configuration has at least 10
@@ -120,7 +120,7 @@ tests/           8 ctest suites (kernels vs CPU, DP, RDP, arena, transfer counte
 bench/           raw M4 scripts, orchestrator, validated analysis and plots
 tools/           hello.cu and pcie_bench.cu
 results/         current raw CSVs (m4_*_raw.csv), summaries, validation, and PNGs
-docs/            raport.tex, generated m4_results.tex and compiled raport.pdf
+docs/            report.tex, generated m4_results.tex and compiled report.pdf
 ```
 
 ## Tests
