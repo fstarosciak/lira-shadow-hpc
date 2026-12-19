@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Pełne surowe serie M4 na jednym GPU. Nie nadpisuje historycznych CSV/PNG;
-# analyze_m4.py robi to dopiero po sprawdzeniu kompletności wszystkich raw files.
+# Full raw M4 series on a single GPU. Does not overwrite historical CSV/PNG;
+# analyze_m4.py does that only after checking the completeness of all raw files.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 REPS=${REPS:-10}
 SEED=${SEED:-42}
 if ! [[ "$REPS" =~ ^[0-9]+$ ]] || ((REPS < 10)); then
-  echo "M4 wymaga REPS>=10 (jest: $REPS)" >&2
+  echo "M4 requires REPS>=10 (got: $REPS)" >&2
   exit 2
 fi
 export REPS SEED

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# M4 — sync vs pinned/double-buffering: czas oraz rzeczywiste liczniki H2D/D2H/D2D.
+# M4 — sync vs pinned/double-buffering: time and actual H2D/D2H/D2D counters.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -33,7 +33,7 @@ for streams in $STREAMS_LIST; do
       print $7 "," $8 "," $9 "," $10 "," $11 "," $12 "," $13
     }')
     if [[ -z "$time_s" || -z "$metrics_csv" ]]; then
-      echo "Niekompletne metryki streams=$streams rep=$rep" >&2
+      echo "Incomplete metrics streams=$streams rep=$rep" >&2
       exit 1
     fi
     printf '%s,"%s",%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
@@ -43,4 +43,4 @@ for streams in $STREAMS_LIST; do
 done
 mv "$TMP_OUT" "$OUT"
 trap - EXIT
-echo "Zapisano $OUT"
+echo "Saved $OUT"

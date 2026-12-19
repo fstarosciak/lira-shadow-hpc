@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# M4 — skalowanie liczbą modeli w batched GPU (v4), z niezależnymi seedami.
+# M4 — scaling by model count in batched GPU (v4), with independent seeds.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -30,4 +30,4 @@ for m in $MODELS_LIST; do
 done
 mv "$TMP_OUT" "$OUT"
 trap - EXIT
-echo "Zapisano $OUT"
+echo "Saved $OUT"

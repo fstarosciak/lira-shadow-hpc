@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# M4 — przepustowość i czas pinned H2D/D2H; events CUDA mierzą wyłącznie transfer.
+# M4 — throughput and time for pinned H2D/D2H; CUDA events measure transfer only.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -19,4 +19,4 @@ for bytes in $SIZES; do
 done
 mv "$TMP_OUT" "$OUT"
 trap - EXIT
-echo "Zapisano $OUT"
+echo "Saved $OUT"

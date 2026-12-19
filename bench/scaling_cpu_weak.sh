@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# M4 — weak scaling v1: modele ∝ wątki, więc czas powinien pozostać w przybliżeniu stały.
+# M4 — weak scaling v1: models ∝ threads, so time should stay roughly constant.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -33,4 +33,4 @@ for t in $(seq 1 "$MAX_THREADS"); do
 done
 mv "$TMP_OUT" "$OUT"
 trap - EXIT
-echo "Zapisano $OUT"
+echo "Saved $OUT"

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# M4 — LiRA AUC/TPR i utility vs ε: v6 z poprawnym DP-SGD i leave-one-out LiRA.
-# Kolejne repy mają różne seedy. EVAL=1 dotyczy utility, nie pomiaru czasu treningu.
+# M4 — LiRA AUC/TPR and utility vs ε: v6 with correct DP-SGD and leave-one-out LiRA.
+# Consecutive reps use different seeds. EVAL=1 applies to utility, not to training-time measurement.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -42,7 +42,7 @@ for sigma in $NOISES; do
       END {if (n == 0) exit 1; printf "%.6f %.6f %.6f", loss/n, train/n, test/n}')
     read -r loss_mean train_acc_mean test_acc_mean <<< "$utility"
     if [[ -z "$eps" || -z "$auc" || -z "$tpr" ]]; then
-      echo "Niekompletny wynik v6 dla sigma=$sigma rep=$rep" >&2
+      echo "Incomplete v6 result for sigma=$sigma rep=$rep" >&2
       exit 1
     fi
     echo "$sigma,$eps,$MODELS,$POOL,$TEST,$EPOCHS,$BATCH,$PROBE,$STREAMS,$rep,$seed,$loss_mean,$train_acc_mean,$test_acc_mean,$auc,$tpr" \
@@ -51,4 +51,4 @@ for sigma in $NOISES; do
 done
 mv "$TMP_OUT" "$OUT"
 trap - EXIT
-echo "Zapisano $OUT"
+echo "Saved $OUT"

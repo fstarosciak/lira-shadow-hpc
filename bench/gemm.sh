@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# M4 — GEMM v3: REPS niezależnych procesów; każdy wykonuje 50 launchy po rozgrzewce.
-# Surowe GFLOP/s trafiają do CSV; mediana/odchylenie i roofline powstają w analyze_m4.py.
+# M4 — GEMM v3: REPS independent processes; each performs 50 launches after warmup.
+# Raw GFLOP/s go to the CSV; median/deviation and roofline are produced in analyze_m4.py.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 REPS=${REPS:-10}
@@ -18,4 +18,4 @@ for rep in $(seq 1 "$REPS"); do
 done
 mv "$TMP_OUT" "$OUT"
 trap - EXIT
-echo "Zapisano $OUT"
+echo "Saved $OUT"

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# M4 — VRAM vs liczba modeli, batch i streamy. Różnica free before/after obejmuje
-# zaokrąglenie cudaMalloc i runtime; arena_used/capacity opisują samą rezerwację projektu.
+# M4 — VRAM vs number of models, batch, and streams. The free before/after difference includes
+# cudaMalloc and runtime rounding; arena_used/capacity describe only the project's reservation.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -34,7 +34,7 @@ run_one() {
     print $6 "," $7 "," $8 "," $9 "," $10 "," $11 "," $12 "," $13
   }')
   if [[ -z "$time_s" || -z "$metrics_csv" ]]; then
-    echo "Niekompletne metryki: models=$models batch=$batch streams=$streams" >&2
+    echo "Incomplete metrics: models=$models batch=$batch streams=$streams" >&2
     exit 1
   fi
   printf '%s,"%s",%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
@@ -54,4 +54,4 @@ for models in $MODELS_LIST; do
 done
 mv "$TMP_OUT" "$OUT"
 trap - EXIT
-echo "Zapisano $OUT"
+echo "Saved $OUT"

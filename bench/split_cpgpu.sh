@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# M4 — podział stałej liczby modeli między CPU (OpenMP) i GPU (v6).
+# M4 — split of a fixed number of models between CPU (OpenMP) and GPU (v6).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -35,4 +35,4 @@ for g in $GPU_LIST; do
 done
 mv "$TMP_OUT" "$OUT"
 trap - EXIT
-echo "Zapisano $OUT"
+echo "Saved $OUT"

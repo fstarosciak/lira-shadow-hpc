@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# M4 — czas treningu vs szerokość, głębokość i rozmiar poolu; wykresy log-log robi analyze_m4.py.
+# M4 — training time vs width, depth, and pool size; log-log plots are made by analyze_m4.py.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -29,7 +29,7 @@ run_one() {
   out=$("$BIN" --models "$MODELS" --hidden "$hidden" --epochs "$EPOCHS" --pool "$pool" \
         --test "$TEST" --batch "$BATCH" --seed "$seed" --eval 0)
   time_s=$(echo "$out" | grep '^RESULT' | cut -d, -f5)
-  if [[ -z "$time_s" ]]; then echo "Brak RESULT: scale=$scale hidden=$hidden pool=$pool" >&2; exit 1; fi
+  if [[ -z "$time_s" ]]; then echo "Missing RESULT: scale=$scale hidden=$hidden pool=$pool" >&2; exit 1; fi
   printf '%s,"%s",%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
     "$scale" "$hidden" "$depth" "$pool" "$MODELS" "$TEST" "$EPOCHS" "$BATCH" "$rep" "$seed" "$time_s" \
     | tee -a "$TMP_OUT"
@@ -56,4 +56,4 @@ for pool in $POOL_LIST; do
 done
 mv "$TMP_OUT" "$OUT"
 trap - EXIT
-echo "Zapisano $OUT"
+echo "Saved $OUT"

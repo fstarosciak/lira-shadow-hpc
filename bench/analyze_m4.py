@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Walidacja surowych serii M4, statystyki, wykresy i tabela LaTeX.
+"""Validation of raw M4 series, statistics, plots, and LaTeX table.
 
-Użycie: python3 bench/analyze_m4.py [results_dir] [docs_dir]
-Nie publikuje żadnego wyniku, dopóki wszystkie serie nie przejdą walidacji i nie
-wygenerują się wszystkie artefakty. Wymaga REPS>=10 i unikalnych seedów, gdy występują.
+Usage: python3 bench/analyze_m4.py [results_dir] [docs_dir]
+Publishes no result until all series pass validation and all artifacts are
+generated. Requires REPS>=10 and unique seeds when present.
 """
 import csv
 import math
@@ -88,20 +88,20 @@ def require(condition, message):
 def read_rows(name):
     spec = SPECS[name]
     path = os.path.join(RES, spec["raw"])
-    require(os.path.isfile(path), f"Brak {path}; stare wyniki nie zostały nadpisane")
+    require(os.path.isfile(path), f"Missing {path}; old results were not overwritten")
     with open(path, newline="") as handle:
         reader = csv.DictReader(handle)
         rows = list(reader)
         fields = reader.fieldnames or []
-    require(rows, f"Pusty plik {path}")
+    require(rows, f"Empty file {path}")
     required = set(spec["groups"] + spec["values"] + ["rep"])
     if name == "vram":
-        required.remove("vram_free_delta_bytes")  # kolumna pochodna, liczona poniżej
-    require(required.issubset(fields), f"{path}: brak kolumn {sorted(required - set(fields))}")
+        required.remove("vram_free_delta_bytes")  # derived column, computed below
+    require(required.issubset(fields), f"{path}: missing columns {sorted(required - set(fields))}")
     if name == "vram":
         for row in rows:
             delta = int(row["vram_free_before_bytes"]) - int(row["vram_free_after_bytes"])
-            require(delta >= 0, f"{path}: ujemny delta VRAM — możliwy inny proces na GPU")
+            require(delta >= 0, f"{path}: negative VRAM delta — possible other process on GPU")
             row["vram_free_delta_bytes"] = str(delta)
     for row in rows:
         if "arena_used_bytes" in row:
@@ -112,36 +112,36 @@ def read_rows(name):
         groups[tuple(row[col] for col in spec["groups"])].append(row)
     for key, group in groups.items():
         require(len(group) >= MIN_REPS,
-                f"{path}: konfiguracja {key} ma tylko {len(group)} repów, wymagane {MIN_REPS}")
+                f"{path}: configuration {key} has only {len(group)} reps, required {MIN_REPS}")
         reps = [row["rep"] for row in group]
-        require(len(set(reps)) == len(reps), f"{path}: zduplikowany rep w konfiguracji {key}")
+        require(len(set(reps)) == len(reps), f"{path}: duplicate rep in configuration {key}")
         if "seed" in fields:
             seeds = [row["seed"] for row in group]
             require(all(seeds) and len(set(seeds)) == len(seeds),
-                    f"{path}: seedy nie są unikalne w konfiguracji {key}")
+                    f"{path}: seeds are not unique in configuration {key}")
         for metric in spec["values"]:
             for row in group:
                 value = float(row[metric])
-                require(math.isfinite(value), f"{path}: nieskończona wartość {metric} w {key}")
+                require(math.isfinite(value), f"{path}: non-finite value {metric} in {key}")
                 if metric in {"time_s", "gflops", "bandwidth_gb_s"}:
-                    require(value > 0, f"{path}: niepozytywna wartość {metric} w {key}")
+                    require(value > 0, f"{path}: non-positive value {metric} in {key}")
     return rows, groups
 
 
 def validate_stream_counters(stream_rows):
     sync = [r for r in stream_rows if r["streams"] == "0"]
     async_rows = [r for r in stream_rows if r["streams"] == "1"]
-    require(sync and async_rows, "m4_streams_raw.csv: wymagane streams=0 i streams=1")
+    require(sync and async_rows, "m4_streams_raw.csv: streams=0 and streams=1 required")
     config_cols = ["models", "hidden", "pool", "test", "epochs", "batch", "seed"]
     async_map = {tuple(r[c] for c in config_cols): r for r in async_rows}
     for row in sync:
         key = tuple(row[c] for c in config_cols)
         other = async_map.get(key)
-        require(other is not None, f"Brak sparowanego stream run dla seed={row['seed']}")
+        require(other is not None, f"Missing paired stream run for seed={row['seed']}")
         for metric in ["h2d_bytes", "d2h_bytes"]:
-            require(row[metric] == other[metric], f"Różne {metric} sync/stream dla seed={row['seed']}")
-        require(int(row["d2d_bytes"]) == 0, "Sync nie powinien mieć D2D staging")
-        require(int(other["d2d_bytes"]) > 0, "Pipeline powinien mieć D2D staging")
+            require(row[metric] == other[metric], f"Different {metric} sync/stream for seed={row['seed']}")
+        require(int(row["d2d_bytes"]) == 0, "Sync should not have D2D staging")
+        require(int(other["d2d_bytes"]) > 0, "Pipeline should have D2D staging")
 
 
 def stats(rows, metric):
@@ -197,7 +197,7 @@ def make_summaries(all_rows, all_groups):
 
 def fixed_config(rows, cols):
     values = {tuple(row[col] for col in cols) for row in rows}
-    require(len(values) == 1, f"Wykres oczekuje jednej konfiguracji dla {cols}, jest {len(values)}")
+    require(len(values) == 1, f"Plot expects a single configuration for {cols}, found {len(values)}")
     return next(iter(values))
 
 
@@ -366,7 +366,7 @@ def plot_model_scaling(rows, tmp):
                 ("pool", "pool", "Pool size")]
     for ax, (scale, xcol, title) in zip(axes, settings):
         subset = [row for row in rows if row["scale"] == scale]
-        require(subset, f"Brak serii {scale}")
+        require(subset, f"Missing series {scale}")
         xs, med, sd = xy_stats(subset, xcol, "time_s")
         errorbar(ax, xs, med, sd)
         ax.set(xlabel=title, ylabel="Time [s]", title=f"Time vs {title.lower()}")
@@ -385,7 +385,7 @@ def plot_vram(rows, tmp):
             observed, capacity, used = [], [], []
             for model in models:
                 group = [row for row in subset if int(row["models"]) == model]
-                require(group, f"Brak VRAM models={model} batch={batch} streams={streams}")
+                require(group, f"Missing VRAM models={model} batch={batch} streams={streams}")
                 observed.append(statistics.median(int(row["vram_free_delta_bytes"]) for row in group) / 2**20)
                 capacity.append(statistics.median(int(row["arena_capacity_bytes"]) for row in group) / 2**20)
                 used.append(statistics.median(int(row["arena_used_bytes"]) for row in group) / 2**20)
@@ -455,7 +455,7 @@ def pm(stat, digits=4):
 
 
 def add_table(lines, caption, headers, rows):
-    require(rows, f"Pusta tabela: {caption}")
+    require(rows, f"Empty table: {caption}")
     lines.extend(["\\begin{table}[h]", "\\centering", f"\\caption{{{tex_escape(caption)}}}",
                   "\\begin{tabular}{@{}" + "l" * len(headers) + "@{}}", "\\toprule",
                   " & ".join(tex_escape(header) for header in headers) + " \\\\", "\\midrule"])
@@ -465,16 +465,16 @@ def add_table(lines, caption, headers, rows):
 
 
 def make_observations(all_rows):
-    lines = ["\\subsection{Najważniejsze obserwacje}", "\\begin{itemize}"]
+    lines = ["\\subsection{Key observations}", "\\begin{itemize}"]
     stream = stat_map(all_rows["streams"], ["streams"], "time_s")
     if ("0",) in stream and ("1",) in stream:
         sync = stream[("0",)]["median"]
         pipeline = stream[("1",)]["median"]
         reduction = (sync - pipeline) / sync * 100.0
-        relation = "krótszy" if reduction >= 0 else "dłuższy"
-        lines.append(rf"\item Pipeline: mediana sync ${sync:.4f}$ s, pipeline ${pipeline:.4f}$ s; czas "
-                     rf"pipeline jest o ${abs(reduction):.1f}\%$ {relation} (iloraz ${sync / pipeline:.3f}$x). "
-                     "To nie jest pomiar procentowego overlapu PCIe w timeline.")
+        relation = "shorter" if reduction >= 0 else "longer"
+        lines.append(rf"\item Pipeline: sync median ${sync:.4f}$ s, pipeline ${pipeline:.4f}$ s; "
+                     rf"pipeline time is ${abs(reduction):.1f}\%$ {relation} (ratio ${sync / pipeline:.3f}$x). "
+                     "This is not a measurement of percentage PCIe overlap in the timeline.")
 
     split = stat_map(all_rows["split"], ["gpu_models"], "time_s")
     if split:
@@ -484,31 +484,31 @@ def make_observations(all_rows):
             cpu_time = split[("0",)]["median"]
             ratio = cpu_time / best_time
             cpu_best = int(all_rows["split"][0]["models"]) - int(best[0])
-            lines.append(rf"\item Najlepszy podział w tej serii: GPU/CPU ${best[0]}$/${cpu_best}$ "
-                         rf"przy ${best_time:.4f}$ s; CPU-only ${cpu_time:.4f}$ s daje iloraz ${ratio:.2f}$x. "
-                         "Wynik dotyczy tylko testowanego obciążenia.")
+            lines.append(rf"\item Best split in this series: GPU/CPU ${best[0]}$/${cpu_best}$ "
+                         rf"at ${best_time:.4f}$ s; CPU-only ${cpu_time:.4f}$ s gives a ratio of ${ratio:.2f}$x. "
+                         "The result applies only to the tested workload.")
 
     strong = stat_map(all_rows["scaling_strong"], ["threads"], "time_s")
     if ("1",) in strong and ("8",) in strong and ("16",) in strong:
         speed8 = strong[("1",)]["median"] / strong[("8",)]["median"]
         speed16 = strong[("1",)]["median"] / strong[("16",)]["median"]
-        lines.append(rf"\item Strong scaling: ${speed8:.2f}$x i ${speed8 / 8 * 100:.1f}\%$ efektywności "
-                     rf"przy 8 wątkach; ${speed16:.2f}$x i ${speed16 / 16 * 100:.1f}\%$ przy 16.")
+        lines.append(rf"\item Strong scaling: ${speed8:.2f}$x and ${speed8 / 8 * 100:.1f}\%$ efficiency "
+                     rf"at 8 threads; ${speed16:.2f}$x and ${speed16 / 16 * 100:.1f}\%$ at 16.")
     weak = stat_map(all_rows["scaling_weak"], ["threads"], "time_s")
     if ("1",) in weak and ("8",) in weak and ("16",) in weak:
         change8 = (weak[("8",)]["median"] / weak[("1",)]["median"] - 1.0) * 100.0
         change16 = (weak[("16",)]["median"] / weak[("8",)]["median"] - 1.0) * 100.0
-        lines.append(rf"\item Weak scaling: czas rośnie o ${change8:.1f}\%$ od 1 do 8 wątków i o "
-                     rf"${change16:.1f}\%$ od 8 do 16, co jest zgodne z przejściem na SMT.")
+        lines.append(rf"\item Weak scaling: time grows by ${change8:.1f}\%$ from 1 to 8 threads and by "
+                     rf"${change16:.1f}\%$ from 8 to 16, consistent with the transition to SMT.")
 
     for direction in ["h2d", "d2h"]:
         subset = [row for row in all_rows["pcie"] if row["direction"] == direction]
         bandwidth = stat_map(subset, ["bytes"], "bandwidth_gb_s")
         best = max(bandwidth, key=lambda key: bandwidth[key]["median"])
         value = bandwidth[best]["median"]
-        lines.append(rf"\item PCIe {direction.upper()}: maksimum mediany ${value:.2f}$ GB/s przy "
-                     rf"${int(best[0]) / 2**20:g}$ MiB, czyli ${value / PCIE_GEN3_X16_GBS * 100:.1f}\%$ "
-                     "teoretycznego maksimum gen3 x16.")
+        lines.append(rf"\item PCIe {direction.upper()}: maximum median ${value:.2f}$ GB/s at "
+                     rf"${int(best[0]) / 2**20:g}$ MiB, i.e. ${value / PCIE_GEN3_X16_GBS * 100:.1f}\%$ "
+                     "of the theoretical gen3 x16 maximum.")
 
     gemm_groups = defaultdict(list)
     for row in all_rows["gemm"]:
@@ -518,37 +518,37 @@ def make_observations(all_rows):
     if gemm_groups:
         best = max(gemm_groups, key=lambda key: stats(gemm_groups[key], "gflops")["median"])
         value = stats(gemm_groups[best], "gflops")["median"]
-        lines.append(rf"\item Najlepszy tiledvec GEMM: ${value:.2f}$ GFLOP/s, czyli "
-                     rf"${value / PEAK_GFLOPS * 100:.2f}\%$ teoretycznego FP32 peak. Orientacyjny cel "
-                     "50-60\\% nie został osiągnięty dla tych małych kształtów.")
+        lines.append(rf"\item Best tiledvec GEMM: ${value:.2f}$ GFLOP/s, i.e. "
+                     rf"${value / PEAK_GFLOPS * 100:.2f}\%$ of the theoretical FP32 peak. The rough target "
+                     "50-60\\% was not achieved for these small shapes.")
 
     auc = stat_map(all_rows["lira_dp"], ["noise"], "auc")
     epsilon = stat_map(all_rows["lira_dp"], ["noise"], "epsilon")
     if auc and epsilon:
         auc_values = [value["median"] for value in auc.values()]
         eps_values = [value["median"] for value in epsilon.values()]
-        lines.append(rf"\item LiRA: mediany AUC mieszczą się w ${min(auc_values):.4f}$--${max(auc_values):.4f}$ "
-                     rf"przy epsilon ${min(eps_values):.4g}$--${max(eps_values):.4g}$. Nie widać "
-                     "monotonicznego trade-off privacy/utility; ta konfiguracja nie dowodzi odporności "
-                     "na LiRA w innych ustawieniach.")
-    lines.append("\\item Różnica arena used/capacity to głównie wyrównanie, a obserwowany delta "
-                 "cudaMemGetInfo zawiera także zaokrąglenie alokacji przez runtime; nie jest to dokładny "
-                 "pomiar VRAM samego procesu.")
+        lines.append(rf"\item LiRA: AUC medians fall within ${min(auc_values):.4f}$--${max(auc_values):.4f}$ "
+                     rf"at epsilon ${min(eps_values):.4g}$--${max(eps_values):.4g}$. No "
+                     "monotonic privacy/utility trade-off is visible; this configuration does not prove resistance "
+                     "to LiRA in other settings.")
+    lines.append("\\item The arena used/capacity difference is mostly alignment, and the observed delta "
+                 "cudaMemGetInfo also includes allocation rounding by the runtime; it is not an exact "
+                 "measurement of the process's own VRAM.")
     lines.extend(["\\end{itemize}", ""])
     return lines
 
 
 def make_tex(all_rows, path):
     lines = [
-        "% Generowany przez bench/analyze_m4.py — nie edytować ręcznie.",
-        "\\section{Wyniki pełnych serii M4}",
-        "\\subsection{Metodologia}",
+        "% Generated by bench/analyze_m4.py — do not edit manually.",
+        "\\section{Full M4 series results}",
+        "\\subsection{Methodology}",
         "\\begin{itemize}",
-        "\\item Wszystkie serie mają co najmniej 10 niezależnych powtórzeń; tabele podają medianę $\\pm$ "
-        "odchylenie standardowe próby.",
-        "\\item Pomiary czasu używają \\texttt{eval=0}; utility DP/LiRA pochodzi z przebiegu "
-        "z \\texttt{eval=1}.",
-        r"\item Dane: \texttt{results/}; surowe serie: \texttt{m4\_*\_raw.csv}; statystyki: "
+        "\\item All series have at least 10 independent repetitions; tables report the median $\\pm$ "
+        "sample standard deviation.",
+        "\\item Timing measurements use \\texttt{eval=0}; DP/LiRA utility comes from a run "
+        "with \\texttt{eval=1}.",
+        r"\item Data: \texttt{results/}; raw series: \texttt{m4\_*\_raw.csv}; statistics: "
         r"\texttt{m4\_*\_summary.csv}.",
         "\\end{itemize}", "",
     ]
@@ -558,8 +558,8 @@ def make_tex(all_rows, path):
         xcol = {"width": "hidden", "depth": "depth", "pool": "pool"}[scale]
         for key, stat in sorted(stat_map(subset, [xcol], "time_s").items(), key=lambda item: float(item[0][0])):
             rows.append([scale, tex_escape(key[0]), pm(stat), f"{stat['reps']}"])
-    add_table(lines, "Czas treningu vs szerokość, głębokość i pool (v4)",
-              ["Seria", "Wartość", "Czas [s]", "n"], rows)
+    add_table(lines, "Training time vs width, depth, and pool (v4)",
+              ["Series", "Value", "Time [s]", "n"], rows)
 
     rows = []
     for name, xcol, selected in [
@@ -572,8 +572,8 @@ def make_tex(all_rows, path):
                                 key=lambda item: float(item[0][0])):
             if int(float(key[0])) in selected:
                 rows.append([tex_escape(name), key[0], pm(stat), f"{stat['reps']}"])
-    add_table(lines, "Wybrane wyniki skalowania CPU i GPU",
-              ["Seria", "Konfiguracja", "Czas [s]", "n"], rows)
+    add_table(lines, "Selected CPU and GPU scaling results",
+              ["Series", "Configuration", "Time [s]", "n"], rows)
 
     rows = []
     vram_rows = [row for row in all_rows["vram"] if int(row["batch"]) == 128 and
@@ -584,8 +584,8 @@ def make_tex(all_rows, path):
                      f"{statistics.median(int(row['arena_used_bytes']) for row in group) / 2**20:.3f}",
                      f"{statistics.median(int(row['arena_capacity_bytes']) for row in group) / 2**20:.3f}",
                      f"{statistics.median(int(row['vram_free_delta_bytes']) for row in group) / 2**20:.3f}"])
-    add_table(lines, "VRAM dla batch=128: używana arena, rezerwacja i Δ cudaMemGetInfo [MiB]",
-              ["Streams", "Modele", "Arena used", "Arena capacity", "Observed Δ"], rows)
+    add_table(lines, "VRAM for batch=128: arena used, reservation, and Δ cudaMemGetInfo [MiB]",
+              ["Streams", "Models", "Arena used", "Arena capacity", "Observed Δ"], rows)
 
     rows = []
     for key, stat in sorted(stat_map(all_rows["streams"], ["streams"], "time_s").items()):
@@ -594,8 +594,8 @@ def make_tex(all_rows, path):
                      f"{statistics.median(int(row['h2d_bytes']) for row in group) / 2**20:.3f}",
                      f"{statistics.median(int(row['d2h_bytes']) for row in group) / 2**20:.3f}",
                      f"{statistics.median(int(row['d2d_bytes']) for row in group) / 2**20:.3f}"])
-    add_table(lines, "Pipeline v6: czas i liczniki transferów (H2D/D2H/D2D w MiB)",
-              ["Streams", "Czas [s]", "H2D", "D2H", "D2D"], rows)
+    add_table(lines, "Pipeline v6: time and transfer counters (H2D/D2H/D2D in MiB)",
+              ["Streams", "Time [s]", "H2D", "D2H", "D2D"], rows)
 
     rows = []
     for (direction, size), stat in sorted(stat_map(all_rows["pcie"], ["direction", "bytes"], "bandwidth_gb_s").items(),
@@ -605,8 +605,8 @@ def make_tex(all_rows, path):
         time_ms = {key: value * 1000.0 if key in {"median", "stddev", "min", "max"} else value
                    for key, value in time_stat.items()}
         rows.append([direction.upper(), f"{int(size) / 2**20:g}", pm(time_ms, 3), pm(stat)])
-    add_table(lines, "Pinned PCIe: czas [ms] i przepustowość [GB/s]",
-              ["Kierunek", "Rozmiar [MiB]", "Czas", "GB/s"], rows)
+    add_table(lines, "Pinned PCIe: time [ms] and bandwidth [GB/s]",
+              ["Direction", "Size [MiB]", "Time", "GB/s"], rows)
 
     rows = []
     shapes, impls = gemm_order(all_rows["gemm"])
@@ -616,31 +616,31 @@ def make_tex(all_rows, path):
                  (row["variant"], int(row["M"]), int(row["N"]), int(row["K"])) == shape]
         stat = stats(group, "gflops")
         rows.append([variant, f"{M}×{N}×{K}", pm(stat), f"{100 * stat['median'] / PEAK_GFLOPS:.2f}"])
-    add_table(lines, "GEMM tiledvec: wydajność i procent teoretycznego FP32 peak",
-              ["Wariant", "M×N×K", "GFLOP/s", "% peak"], rows)
+    add_table(lines, "GEMM tiledvec: performance and percentage of theoretical FP32 peak",
+              ["Variant", "M×N×K", "GFLOP/s", "% peak"], rows)
 
     rows = []
     for noise in sorted({float(row["noise"]) for row in all_rows["lira_dp"]}):
         group = [row for row in all_rows["lira_dp"] if float(row["noise"]) == noise]
         rows.append([f"{noise:g}", f"{statistics.median(float(row['epsilon']) for row in group):.4g}",
                      pm(stats(group, "auc")), pm(stats(group, "tpr")), pm(stats(group, "test_acc_mean"))])
-    add_table(lines, "DP-SGD i leave-one-out LiRA (Poisson-approx)",
+    add_table(lines, "DP-SGD and leave-one-out LiRA (Poisson-approx)",
               ["sigma", "epsilon", "AUC", "TPR@0.1%FPR", "Test accuracy"], rows)
 
     lines.extend(make_observations(all_rows))
-    lines.extend(["\\subsection{Interpretacja roofline i RAM/PRAM}",
-                  "Dla GEMM intensywność liczę jako $2MNK/[4(MK+KN+MN)]$, czyli względem minimalnego "
-                  "ruchu FP32; rzeczywiste kafelki mogą czytać dane wielokrotnie. Roofline używa "
-                  "teoretycznych 6.5~TFLOP/s i 256~GB/s, a nie deklarowanego pomiaru peaku. "
-                  "W modelu CREW PRAM mnożenie $n\\times n$ ma pracę $O(n^3)$ i span $O(\\log n)$ "
-                  "przy $O(n^3)$ procesorach; na GTX 1070 ograniczeniem jest 15 SM, więc jest to "
-                  "analiza teoretyczna, nie obietnica przyspieszenia.", ""])
+    lines.extend(["\\subsection{Roofline and RAM/PRAM interpretation}",
+                  "For GEMM I compute intensity as $2MNK/[4(MK+KN+MN)]$, i.e. relative to the minimal "
+                  "FP32 traffic; real tiles may read data multiple times. The roofline uses "
+                  "theoretical 6.5~TFLOP/s and 256~GB/s, not a declared peak measurement. "
+                  "In the CREW PRAM model, $n\\times n$ multiplication has work $O(n^3)$ and span $O(\\log n)$ "
+                  "with $O(n^3)$ processors; on the GTX 1070 the limit is 15 SMs, so this is "
+                  "a theoretical analysis, not a promise of speedup.", ""])
     with open(path, "w") as handle:
         handle.write("\n".join(lines))
 
 
 def main():
-    require(os.path.isdir(RES), f"Nie istnieje katalog {RES}")
+    require(os.path.isdir(RES), f"Directory {RES} does not exist")
     all_rows, all_groups = {}, {}
     for name in SPECS:
         all_rows[name], all_groups[name] = read_rows(name)
@@ -648,7 +648,7 @@ def main():
     summaries, combined, validation = make_summaries(all_rows, all_groups)
     os.makedirs(DOCS, exist_ok=True)
     require(os.stat(RES).st_dev == os.stat(DOCS).st_dev,
-            "results/ i docs/ muszą być na tym samym filesystemie dla bezpiecznej publikacji")
+            "results/ and docs/ must be on the same filesystem for safe publication")
 
     publish = []
     with tempfile.TemporaryDirectory(prefix=".m4_analysis_", dir=RES) as tmp:
@@ -688,7 +688,7 @@ def main():
                          "lira_dp.png", "gemm_bench.png", "m4_roofline.png", "m4_model_scaling.png",
                          "m4_vram.png", "m4_pcie.png", "m4_streams.png"]:
             source = os.path.join(tmp, filename)
-            require(os.path.isfile(source), f"Nie wygenerowano {filename}")
+            require(os.path.isfile(source), f"{filename} was not generated")
             publish.append((source, os.path.join(RES, filename)))
         tex_path = os.path.join(tmp, "m4_results.tex")
         make_tex(all_rows, tex_path)
@@ -696,12 +696,12 @@ def main():
 
         for source, destination in publish:
             os.replace(source, destination)
-    print(f"OK: {len(SPECS)} serii, >= {MIN_REPS} repów; opublikowano {len(publish)} artefaktów w {RES}")
+    print(f"OK: {len(SPECS)} series, >= {MIN_REPS} reps; published {len(publish)} artifacts in {RES}")
 
 
 if __name__ == "__main__":
     try:
         main()
     except Exception as exc:
-        print(f"ANALIZA PRZERWANA: {exc}", file=sys.stderr)
+        print(f"ANALYSIS ABORTED: {exc}", file=sys.stderr)
         sys.exit(1)

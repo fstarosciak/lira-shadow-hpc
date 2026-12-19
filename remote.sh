@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
-# Kod edytujemy na Macu, a budujemy i uruchamiamy na serwerze z GTX 1070.
-# Skrypt: (1) wysyła kod na serwer, (2) uruchamia tam polecenie, (3) ściąga results/ z powrotem.
+# We edit the code on the Mac, and build and run it on the server with the GTX 1070.
+# Script: (1) sends the code to the server, (2) runs a command there, (3) pulls results/ back.
 #
-# Użycie:
-#   ./remote.sh build                          # cmake + kompilacja
+# Usage:
+#   ./remote.sh build                          # cmake + compilation
 #   ./remote.sh test                           # build + ctest
-#   ./remote.sh ./build/v1 --models 16         # dowolne polecenie w katalogu projektu
+#   ./remote.sh ./build/v1 --models 16         # any command in the project directory
 set -euo pipefail
 cd "$(dirname "$0")"
 
 HOST=${HOST:-ssh.fstarosc.pl}
 DIR=${DIR:-obliczenia_superkomputerowe}
-# ClearAllForwardings: ~/.ssh/config ma LocalForward 80/443, niepotrzebne (i głośne) przy każdym wywołaniu.
+# ClearAllForwardings: ~/.ssh/config has LocalForward 80/443, unnecessary (and noisy) on every invocation.
 SSH="ssh -o ClearAllForwardings=yes"
 
-# Na serwer idzie tylko kod. build/, results/ i pobrane dane żyją po stronie serwera.
-# Celowo bez --delete: zwykły build/test nie kasuje nieznanych plików na serwerze.
+# Only code goes to the server. build/, results/, and downloaded data live on the server side.
+# Deliberately no --delete: a regular build/test does not delete unknown files on the server.
 rsync -az -e "$SSH" \
   --exclude build/ --exclude results/ --exclude backups/ --exclude '.DS_Store' \
   --exclude 'data/dataset_purchase*' \
@@ -26,16 +26,16 @@ BUILD='cmake -S . -B build && cmake --build build -j'
 case "${1:-}" in
   build) CMD="$BUILD" ;;
   test)  CMD="$BUILD && ctest --test-dir build --output-on-failure" ;;
-  "")    echo "podaj polecenie, np. ./remote.sh test"; exit 1 ;;
+  "")    echo "provide a command, e.g. ./remote.sh test"; exit 1 ;;
   *)     CMD="$*" ;;
 esac
 
-# ~/.local/bin: tam pipx zainstalował cmake; nieinteraktywne ssh nie ma go w PATH.
+# ~/.local/bin: that is where pipx installed cmake; non-interactive ssh does not have it in PATH.
 status=0
 $SSH "$HOST" "export PATH=\$HOME/.local/bin:\$PATH && cd $DIR && $CMD" || status=$?
 
 if $SSH "$HOST" "test -d $DIR/results"; then
-  # Nie nadpisuj nowszych lokalnych pomiarów starszymi plikami z serwera.
+  # Do not overwrite newer local measurements with older files from the server.
   rsync -az --update -e "$SSH" "$HOST:$DIR/results/" results/
 fi
 exit $status
