@@ -71,6 +71,7 @@ struct TrainConfig {
   int batch = 128;
   float lr = 0.05f;
   bool verbose = false;  // wypisuj loss po każdej epoce
+  bool evaluate = true;  // false w benchmarkach: RESULT mierzy wtedy sam trening, bez accuracy
   // DP-SGD (v5): clipping per-sample + szum gaussowski. Domyślnie wyłączone (zwykły SGD).
   bool dp = false;
   float noise_multiplier = 1.0f;  // σ (krotność clipa C)

@@ -155,6 +155,75 @@ void backward(const Mlp& mlp, Workspace& ws, int B) {
   }
 }
 
+namespace {
+
+// DP wymaga normy ze wszystkich warstw przed clippingiem. Najpierw liczymy same delty;
+// gradienty policzymy dopiero po przeskalowaniu delt przez wspólny współczynnik c_i.
+void backward_deltas_for_dp(const Mlp& mlp, Workspace& ws, int B) {
+  for (int l = mlp.num_layers() - 1; l > 0; --l) {
+    const int in = mlp.dims[l];
+    const int out = mlp.dims[l + 1];
+    float* d_prev = ws.delta[l - 1].data();
+    gemm_nt(B, in, out, ws.delta[l].data(), mlp.W(l), d_prev);
+    const float* a = ws.act[l].data();
+    for (int i = 0; i < B * in; ++i) {
+      if (a[i] <= 0.0f) d_prev[i] = 0.0f;
+    }
+  }
+}
+
+void gradients_from_deltas_for_dp(const Mlp& mlp, Workspace& ws, int B) {
+  for (int l = mlp.num_layers() - 1; l >= 0; --l) {
+    const int in = mlp.dims[l];
+    const int out = mlp.dims[l + 1];
+    const float* d = ws.delta[l].data();
+    gemm_tn(in, out, B, ws.act[l].data(), d, ws.grad.data() + mlp.w_off[l]);
+    float* db = ws.grad.data() + mlp.b_off[l];
+    for (int j = 0; j < out; ++j) db[j] = 0.0f;
+    for (int i = 0; i < B; ++i)
+      for (int j = 0; j < out; ++j) db[j] += d[i * out + j];
+  }
+}
+
+void backward_dp(const Mlp& mlp, Workspace& ws, int B, const TrainConfig& cfg,
+                 std::mt19937_64& rng) {
+  backward_deltas_for_dp(mlp, ws, B);
+
+  // delta zawiera już dzielenie przez B (gradient średni). Dlatego norma prawdziwego
+  // gradientu per próbka to B*sqrt(norm2), a próg w jednostkach delta to C/B.
+  for (int i = 0; i < B; ++i) {
+    double norm2 = 0.0;
+    for (int l = 0; l < mlp.num_layers(); ++l) {
+      const int in = mlp.dims[l];
+      const int out = mlp.dims[l + 1];
+      const float* a = ws.act[l].data() + static_cast<size_t>(i) * in;
+      const float* d = ws.delta[l].data() + static_cast<size_t>(i) * out;
+      double sa = 0.0, sd = 0.0;
+      for (int j = 0; j < in; ++j) sa += static_cast<double>(a[j]) * a[j];
+      for (int j = 0; j < out; ++j) sd += static_cast<double>(d[j]) * d[j];
+      norm2 += sa * sd + sd;  // W: ||a||^2*||delta||^2; b: ||delta||^2
+    }
+    const double norm = B * std::sqrt(norm2);
+    const float clip = norm > 0.0 ? static_cast<float>(std::min(1.0, cfg.clip_norm / norm)) : 1.0f;
+    for (int l = 0; l < mlp.num_layers(); ++l) {
+      const int out = mlp.dims[l + 1];
+      float* d = ws.delta[l].data() + static_cast<size_t>(i) * out;
+      for (int j = 0; j < out; ++j) d[j] *= clip;
+    }
+  }
+
+  gradients_from_deltas_for_dp(mlp, ws, B);
+
+  // Szum jest dodawany do średniego gradientu i musi być świeży w każdym kroku.
+  if (cfg.noise_multiplier > 0.0f) {
+    std::normal_distribution<float> noise(
+        0.0f, cfg.noise_multiplier * cfg.clip_norm / static_cast<float>(B));
+    for (float& g : ws.grad) g += noise(rng);
+  }
+}
+
+}  // namespace
+
 void sgd_step(Mlp& mlp, const std::vector<float>& grad, float lr) {
   for (size_t i = 0; i < mlp.params.size(); ++i) mlp.params[i] -= lr * grad[i];
 }
@@ -182,6 +251,8 @@ double accuracy(const Mlp& mlp, Workspace& ws, const Dataset& ds, const std::vec
 float train_model(Mlp& mlp, Workspace& ws, const Dataset& ds, std::vector<int> train_idx,
                   const TrainConfig& cfg, std::mt19937_64& rng) {
   if (train_idx.empty()) throw std::invalid_argument("pusty zbiór treningowy");
+  if (cfg.dp && (cfg.clip_norm <= 0.0f || cfg.noise_multiplier < 0.0f))
+    throw std::invalid_argument("DP wymaga clip > 0 i noise >= 0");
   float epoch_loss = 0.0f;
   for (int epoch = 0; epoch < cfg.epochs; ++epoch) {
     std::shuffle(train_idx.begin(), train_idx.end(), rng);  // nowa kolejność batchy co epokę
@@ -192,7 +263,10 @@ float train_model(Mlp& mlp, Workspace& ws, const Dataset& ds, std::vector<int> t
       gather_batch(ds, train_idx.data() + start, B, ws.act[0].data(), ws.labels.data());
       forward(mlp, ws, B);
       loss_sum += static_cast<double>(softmax_xent_grad(mlp, ws, B)) * B;
-      backward(mlp, ws, B);
+      if (cfg.dp)
+        backward_dp(mlp, ws, B, cfg, rng);
+      else
+        backward(mlp, ws, B);
       sgd_step(mlp, ws.grad, cfg.lr);
     }
     epoch_loss = static_cast<float>(loss_sum / train_idx.size());
@@ -212,7 +286,9 @@ ShadowResult train_shadow_cpu(const Dataset& ds, const Split& split, int model_i
 
   ShadowResult r;
   r.loss = train_model(mlp, ws, ds, members, cfg, rng);
-  r.train_acc = accuracy(mlp, ws, ds, members);
-  r.test_acc = accuracy(mlp, ws, ds, split.test);
+  if (cfg.evaluate) {
+    r.train_acc = accuracy(mlp, ws, ds, members);
+    r.test_acc = accuracy(mlp, ws, ds, split.test);
+  }
   return r;
 }
