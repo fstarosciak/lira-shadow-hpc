@@ -1,5 +1,10 @@
 # v1 — OpenMP: modele równolegle na rdzeniach CPU
 
+> **Aktualne M4 (2026-12-19):** 10 powtórzeń, pool 2000, 2 epoki. Strong: 6.0257× / 75.32%
+> efektywności przy 8 wątkach i 7.1591× / 44.74% przy 16. Weak: czas rośnie o 20.09% od 1 do 8
+> wątków i o 74.80% od 8 do 16. Dane: `results/m4_scaling_*_raw.csv` i `*_summary.csv`.
+> Tabela i hipotezy poniżej są historycznym pomiarem iteracji, nie bieżącą serią M4.
+
 ## Co robi
 To samo co v0, ale pętla po modelach ma `#pragma omp parallel for schedule(dynamic)`.
 Każdy wątek trenuje cały model; stan modelu (wagi, bufory) jest lokalny w `train_shadow_cpu`.
@@ -16,7 +21,7 @@ Każdy wątek trenuje cały model; stan modelu (wagi, bufory) jest lokalny w `tr
 ## Poprawność
 `./build/v1 --models 2 --epochs 30` daje linie `model ...` identyczne co do cyfry z v0.
 
-## Pomiar: strong scaling
+## Historyczny pomiar: strong scaling
 Serwer: Ryzen 7 2700 (8 rdzeni / 16 wątków SMT). Ta sama praca dla każdej liczby wątków:
 48 modeli × 2 epoki, 3 powtórzenia, mediana. Komenda: `./remote.sh bench/scaling_cpu.sh`
 → `results/scaling_v1.csv`. S(p) = T(1)/T(p), E(p) = S(p)/p.

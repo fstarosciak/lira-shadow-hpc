@@ -25,8 +25,11 @@ tylko źródłem obciążenia; ocenia się własne kernele CUDA i zarządzanie p
 - `versions/vN/NOTES.md`: notatka każdej wersji (profil → wąskie gardło → decyzja → wynik).
 - `chce-zrobic-projekt-na-shimmying-wombat.md`: tło, literatura, milestone'y M1–M4.
 
-Status (2026-11-13): fazy 0–1 gotowe (v0 CPU, v1 OpenMP). Następne zadanie: **T2.1, naiwny `v2` na
-GPU**. Projekt nie jest repozytorium git.
+Status (2026-12-19): v0–v6 istnieją; poprawiono krytyczne błędy DP-SGD/RDP, CPU DP, LiRA,
+pipeline, timery, parser CLI i pakowanie. Wykonano 10 serii M4 po 10 powtórzeń (1210 surowych
+wierszy danych), zregenerowano CSV/PNG i 10-stronicowy raport. Aktualny status i ograniczenia:
+`M4_Badania.md`; kontrola kompletności: `results/m4_validation.csv`. Przed oddaniem użytkownik
+musi uzupełnić autora raportu i wymagane oświadczenie o AI. Nie commituj i nie pushuj.
 
 ## Zasady z PROJEKT.md (najważniejsze)
 
@@ -47,9 +50,9 @@ GPU**. Projekt nie jest repozytorium git.
   `clang++ -std=c++17 -O2 -Icommon tests/test_mlp_cpu.cpp common/dataset.cpp common/mlp_cpu.cpp -o <scratchpad>/t && <scratchpad>/t`
 - SSH z sandboxa Claude nie działał (2026-11-13: `websocket: bad handshake`, proxy w ssh config).
   Polecenia serwerowe proś użytkownika o uruchomienie przez `! ./remote.sh ...`.
-- **Uwaga:** `remote.sh` robi `rsync --delete`, więc pliki na serwerze w katalogu projektu, których
-  nie ma na Macu i nie są wykluczone, są kasowane. Raporty Nsight (`*.nsys-rep`, `*.ncu-rep`) i
-  `perf.data` zapisuj do `results/`.
+- **Uwaga:** `remote.sh` od 2026-12-19 nie używa domyślnie `rsync --delete`, więc zwykły build/test
+  nie kasuje nieznanych plików na serwerze. Raporty Nsight (`*.nsys-rep`, `*.ncu-rep`) i `perf.data`
+  nadal zapisuj do `results/`; przed ręcznym usuwaniem plików zrób kopię zapasową.
 - Dane Purchase-100 (`data/dataset_purchase` + cache `.bin`) są tylko na serwerze.
 
 ## Konwencje kodu

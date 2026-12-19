@@ -1,5 +1,10 @@
 # v3 — kafelkowany GEMM (shared memory + register blocking + float4)
 
+> **Aktualne M4 (2026-12-19):** 10 niezależnych procesów na kształt/implementację. Najlepszy
+> `tiledvec`: 40.336136 ± 0.037096 GFLOP/s dla `tn 600×256×128` = 0.621% teoretycznego FP32 peak.
+> Cel 50–60% nie został osiągnięty. Pełne mediany/SD: `results/m4_gemm_summary.csv`, roofline:
+> `results/m4_roofline.png`. Tabela poniżej jest historycznym pomiarem iteracji.
+
 ## Co jest
 - `common/mlp_gpu.cu`: `gemm_tiled_kernel<TA,TB,VEC>` — kafelek 64×64, TK=16, wątek liczy
   mikro-kafelek 4×4 (16 akumulatorów w rejestrach), blok 256 wątków, shared memory
@@ -8,7 +13,7 @@
 - Dispatch w `gemm_{nn,tn,nt}_gpu(..., GemmImpl)`: v2 = kNaive, v3 = kTiled/kTiledVec.
 - `versions/v3/main.cu --bench 1`: tabela GFLOP/s per wariant i kształt → `results/gemm_bench_v3.csv`.
 
-## Wyniki (GTX 1070, 2026-11-30)
+## Historyczne wyniki (GTX 1070, 2026-11-30)
 GFLOP/s (peak FP32 GTX 1070 ≈ 6500):
 
 | kształt (M,N,K) | wariant | naive | tiled | tiled+vec |
