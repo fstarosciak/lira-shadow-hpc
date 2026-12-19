@@ -1,21 +1,22 @@
 build/
-# lokalne archiwa historyczne; nie duplikować ich w commicie
+# Local historical archives; do not duplicate them in commits
 backups/
 results/*
 !results/*.csv
 !results/README.md
 !results/*.png
-!results/*.qdstrm
 data/*
 !data/get_data.sh
 *.nsys-rep
 *.ncu-rep
 *.qdstrm
-!results/*.qdstrm
 .DS_Store
 __pycache__/
 *.pyc
 
-# dokumenty robocze — tylko lokalnie (aktualny status M4 jest w M4_Badania.md i docs/)
+# Local working documents and historical validation artifacts
+CLAUDE.md
+M4_Badania.md
 NOTES.md
 PROJEKT.md
+results/validation_2026-12-19.csv

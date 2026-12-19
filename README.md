@@ -14,7 +14,8 @@ OpenMP for the CPU side.
 > repetitions per configuration (1,210 raw data rows; 1,220 lines including 10 headers).
 > `results/m4_validation.csv` records the successful
 > completeness checks. Current CSVs, plots and the 10-page report were regenerated from these runs.
-> See `M4_Badania.md` for methodology and limitations and `docs/raport.pdf` for the report.
+> See `docs/raport.pdf` for methodology, results, and limitations, and `results/README.md`
+> for artifact conventions.
 > **The report author field still must be filled in before submission.**
 
 ## Current M4 highlights
@@ -37,9 +38,8 @@ resistance. The Poisson accountant remains an approximation for shuffled minibat
 
 ## Versions
 
-Each `versions/vN/` is one iteration (`main` + `NOTES.md` with profile → bottleneck → decision →
-result). GPU versions are validated against the CPU reference (`common/mlp_cpu.cpp`) within fp32
-tolerance. Numbers in older iteration notes are historical unless explicitly marked as current M4.
+Each `versions/vN/` contains one implementation iteration. GPU versions are validated against
+the CPU reference (`common/mlp_cpu.cpp`) within fp32 tolerance.
 
 | Version | What |
 |---|---|
@@ -115,13 +115,12 @@ The loader caches a binary copy next to the CSV; raw data is not committed.
 ```
 common/          dataset loader, CPU MLP reference, RNG, timers, CUDA_CHECK, DeviceBuffer,
                  GPU kernels + training, arena allocator + exact VRAM budget, RDP accountant
-versions/v0..v6/ one directory per iteration, each with NOTES.md
+versions/v0..v6/ one directory per implementation iteration
 tests/           8 ctest suites (kernels vs CPU, DP, RDP, arena, transfer counters, arguments)
 bench/           raw M4 scripts, orchestrator, validated analysis and plots
 tools/           hello.cu and pcie_bench.cu
-results/         current raw CSVs (m4_*_raw.csv), summaries, validation, PNGs and selected profiles
+results/         current raw CSVs (m4_*_raw.csv), summaries, validation, and PNGs
 docs/            raport.tex, generated m4_results.tex and compiled raport.pdf
-backups/         local historical archives (ignored by git; not duplicated in commits)
 ```
 
 ## Tests
