@@ -14,10 +14,10 @@ DIR=${DIR:-obliczenia_superkomputerowe}
 # ClearAllForwardings: ~/.ssh/config ma LocalForward 80/443, niepotrzebne (i głośne) przy każdym wywołaniu.
 SSH="ssh -o ClearAllForwardings=yes"
 
-# Na serwer idzie tylko kod. build/, results/ i pobrane dane żyją po stronie serwera
-# (wykluczone pliki nie są kasowane przez --delete).
-rsync -az --delete -e "$SSH" \
-  --exclude build/ --exclude results/ --exclude '.DS_Store' \
+# Na serwer idzie tylko kod. build/, results/ i pobrane dane żyją po stronie serwera.
+# Celowo bez --delete: zwykły build/test nie kasuje nieznanych plików na serwerze.
+rsync -az -e "$SSH" \
+  --exclude build/ --exclude results/ --exclude backups/ --exclude '.DS_Store' \
   --exclude 'data/dataset_purchase*' \
   --exclude '*.nsys-rep' --exclude '*.ncu-rep' --exclude 'perf.data*' \
   ./ "$HOST:$DIR/"
@@ -35,6 +35,7 @@ status=0
 $SSH "$HOST" "export PATH=\$HOME/.local/bin:\$PATH && cd $DIR && $CMD" || status=$?
 
 if $SSH "$HOST" "test -d $DIR/results"; then
-  rsync -az -e "$SSH" "$HOST:$DIR/results/" results/
+  # Nie nadpisuj nowszych lokalnych pomiarów starszymi plikami z serwera.
+  rsync -az --update -e "$SSH" "$HOST:$DIR/results/" results/
 fi
 exit $status

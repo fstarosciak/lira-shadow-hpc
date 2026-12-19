@@ -1,14 +1,21 @@
 build/
+# lokalne archiwa historyczne; nie duplikować ich w commicie
+backups/
 results/*
 !results/*.csv
+!results/README.md
+!results/*.png
+!results/*.qdstrm
 data/*
 !data/get_data.sh
 *.nsys-rep
 *.ncu-rep
 *.qdstrm
+!results/*.qdstrm
 .DS_Store
+__pycache__/
+*.pyc
 
-# dokumenty robocze — tylko lokalnie
+# dokumenty robocze — tylko lokalnie (aktualny status M4 jest w M4_Badania.md i docs/)
 NOTES.md
 PROJEKT.md
-M4_Badania.md
