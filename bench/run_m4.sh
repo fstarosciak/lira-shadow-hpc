@@ -55,8 +55,9 @@ run_step scaling_strong env MODELS=48 EPOCHS=2 POOL=2000 TEST=200 BATCH=128 MAX_
   bash bench/scaling_cpu.sh
 run_step scaling_weak env MODELS_PER_THREAD=2 EPOCHS=2 POOL=2000 TEST=200 BATCH=128 MAX_THREADS=16 \
   bash bench/scaling_cpu_weak.sh
-run_step lira_dp env MODELS=16 EPOCHS=10 POOL=4000 TEST=1000 BATCH=128 PROBE=1000 \
-  NOISES="2.0 1.0 0.5 0.25" CLIP=1.0 STREAMS=1 EVAL=1 bash bench/dp_epsilon.sh
+run_step lira_dp env MODELS=32 EPOCHS=30 POOL=20000 TEST=2000 BATCH=128 PROBE=2000 \
+  NOISES="none 0 0.25 0.5 1.0 2.0" CLIP=1.0 LR=1.0 BASELINE_LR=0.05 STREAMS=1 EVAL=1 \
+  bash bench/dp_epsilon.sh
 
 echo "finished_utc,$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> results/m4_run_metadata.csv
 echo "ALL_M4_RAW_DONE"
