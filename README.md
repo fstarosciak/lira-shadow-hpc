@@ -13,12 +13,13 @@ OpenMP for the CPU side.
 > **Current status (2026-12-19):** all ten M4 raw series completed on the server with 10 independent
 > repetitions per configuration (1,210 raw data rows; 1,220 lines including 10 headers).
 > `results/m4_validation.csv` records the successful completeness checks. Current CSVs, plots and
-> generated LaTeX tables were regenerated from these runs. See `results/README.md` for artifact
-> conventions.
+> generated LaTeX tables were regenerated from these runs. The DP+LiRA series was re-run on
+> 2026-12-31 with longer training (32 models, 30 epochs, pool 20000, DP lr 1.0, plus a non-DP
+> reference; 60 raw rows). See `results/README.md` for artifact conventions.
 
 ## Current M4 highlights
 
-Values are medians over 10 runs; `results/m4_*_summary.csv` and `docs/m4_results.tex` include
+Values are medians over 10 runs; `results/m4_*_summary.csv` and the generated `results/m4_results.tex` include
 sample standard deviations and exact configurations.
 
 | Experiment | Current result |
@@ -28,11 +29,11 @@ sample standard deviations and exact configurations.
 | CPU strong scaling | 6.03× at 8 threads (75.3% efficiency), 7.16× at 16 (44.7%) |
 | PCIe pinned microbenchmark | max median 13.12 GB/s H2D and 13.48 GB/s D2H |
 | GEMM `tiledvec` | best 40.34 GFLOP/s = **0.62% of theoretical FP32 peak**; the 50–60% goal was not met |
-| DP+LiRA sweep | AUC medians 0.5031–0.5048 over ε 2.38–1691.88; no monotonic privacy/utility trade-off visible |
+| DP+LiRA, 32 models × 30 epochs, pool 20000 | LiRA AUC 0.747 without DP, 0.722 clip only, then 0.616 / 0.546 / 0.505 / 0.501 at ε = 17275 / 32.2 / 4.67 / 1.69; test accuracy falls from 0.665 to 0.028 — monotonic privacy/utility trade-off |
 
 These are measurements for this GPU and these configurations, not universal claims. In particular,
-the LiRA models have low utility and the result must not be presented as proof of general LiRA
-resistance. The Poisson accountant remains an approximation for shuffled minibatches.
+TPR at 0.1% FPR stays low (≤ 0.6%) because 32 shadow models give only ~15 IN / 16 OUT models per
+sample, and the Poisson accountant remains an approximation for shuffled minibatches.
 
 ## Versions
 
@@ -66,7 +67,7 @@ compute-sanitizer --tool racecheck --error-exitcode 99 ./build/test_kernels
 ./build/v0 --models 4 --verbose 1              # CPU baseline
 ./build/v3 --models 8 --epochs 30              # optimized GPU, one model at a time
 ./build/v4 --models 32 --epochs 30             # batched multi-model + GPU_METRICS
-./build/v5 --models 8 --epochs 30 --dp 1 --noise 1.0 --clip 1.0   # DP-SGD + ε
+./build/v5 --models 8 --epochs 30 --dp 1 --noise 1.0 --clip 1.0 --lr 1.0   # DP-SGD + ε
 ./build/v6 --models 8 --epochs 30 --gpu-models 4          # CPU+GPU split
 ./build/v6 --models 8 --gpu-models 8 --epochs 30 --lira 1 --probe 2000  # LiRA (all GPU)
 ./build/v3 --bench 1                           # GEMM GFLOP/s table (BENCH,... CSV lines)
@@ -75,7 +76,8 @@ compute-sanitizer --tool racecheck --error-exitcode 99 ./build/test_kernels
 
 Common flags: `--models N --hidden 256 --epochs 30 --batch 128 --lr 0.05 --pool 20000
 --test 5000 --seed 42 --verbose 1 --eval 1` (`--eval 0` excludes accuracy from benchmark timings;
-`--dp 1 --noise σ --clip C` for DP-SGD, `--gpu-models K` for the CPU/GPU split in v6,
+`--dp 1 --noise σ --clip C` for DP-SGD (use a larger `--lr`, e.g. 1.0: clipping bounds every
+per-sample gradient, and with lr 0.05 DP models stay at loss ≈ ln 100), `--gpu-models K` for the CPU/GPU split in v6,
 `--streams 0/1` for the H2D pipeline, `--probe N` for LiRA). `RESULT` keeps its original five fields:
 `RESULT,version,models,threads,seconds`. Batched v4/v5/v6 additionally emit `GPU_METRICS` with VRAM
 and H2D/D2H/D2D byte counters. PCIe timing is measured separately so its events do not serialize
@@ -94,7 +96,7 @@ Each benchmark writes a temporary raw CSV and renames it only after complete suc
 interrupted rerun does not destroy the previous complete raw series. Then run locally:
 
 ```bash
-python3 bench/analyze_m4.py results docs
+python3 bench/analyze_m4.py results
 ```
 
 The analysis refuses publication unless all ten raw files exist, every configuration has at least 10
@@ -117,7 +119,6 @@ tests/           8 ctest suites (kernels vs CPU, DP, RDP, arena, transfer counte
 bench/           raw M4 scripts, orchestrator, validated analysis and plots
 tools/           hello.cu and pcie_bench.cu
 results/         current raw CSVs (m4_*_raw.csv), summaries, validation, and PNGs
-docs/            generated m4_results.tex with formatted M4 tables
 ```
 
 ## Tests
