@@ -3,7 +3,7 @@ scaling_strong,m4_scaling_strong_raw.csv,160,16,10,OK
 scaling_weak,m4_scaling_weak_raw.csv,160,16,10,OK
 models,m4_models_raw.csv,80,8,10,OK
 split,m4_split_raw.csv,50,5,10,OK
-lira_dp,m4_lira_dp_raw.csv,40,4,10,OK
+lira_dp,m4_lira_dp_raw.csv,60,6,10,OK
 gemm,m4_gemm_raw.csv,180,18,10,OK
 model_scaling,m4_model_scaling_raw.csv,120,12,10,OK
 vram,m4_vram_raw.csv,300,30,10,OK
