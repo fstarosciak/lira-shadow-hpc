@@ -6,12 +6,18 @@
 #   ./remote.sh build                          # cmake + compilation
 #   ./remote.sh test                           # build + ctest
 #   ./remote.sh ./build/v1 --models 16         # any command in the project directory
+#
+# HOST is an SSH alias, so no server address lives in the repo. Define it in ~/.ssh/config:
+#   Host gpu-server
+#     HostName <your GPU machine>
+#     User <your user>
+# or override per call: HOST=user@machine ./remote.sh test
 set -euo pipefail
 cd "$(dirname "$0")"
 
-HOST=${HOST:-ssh.fstarosc.pl}
+HOST=${HOST:-gpu-server}
 DIR=${DIR:-obliczenia_superkomputerowe}
-# ClearAllForwardings: ~/.ssh/config has LocalForward 80/443, unnecessary (and noisy) on every invocation.
+# ClearAllForwardings: skip any LocalForward entries from the SSH config; this script needs none.
 SSH="ssh -o ClearAllForwardings=yes"
 
 # Only code goes to the server. build/, results/, and downloaded data live on the server side.

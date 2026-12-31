@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Validation of raw M4 series, statistics, plots, and LaTeX table.
 
-Usage: python3 bench/analyze_m4.py [results_dir] [docs_dir]
+Usage: python3 bench/analyze_m4.py [results_dir] [tex_dir]
 Publishes no result until all series pass validation and all artifacts are
-generated. Requires REPS>=10 and unique seeds when present.
+generated. Requires REPS>=10 and unique seeds when present. The generated
+LaTeX table (m4_results.tex) goes to results_dir unless tex_dir is given.
 """
 import csv
 import math
@@ -19,7 +20,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 RES = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "results")
-DOCS = os.path.abspath(sys.argv[2] if len(sys.argv) > 2 else "docs")
+DOCS = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else RES
 MIN_REPS = 10
 PEAK_GFLOPS = 6500.0
 MEMORY_GBS = 256.0
@@ -48,7 +49,7 @@ SPECS = {
     },
     "lira_dp": {
         "raw": "m4_lira_dp_raw.csv", "final_raw": "lira_dp.csv",
-        "groups": ["noise", "models", "pool", "test", "epochs", "batch", "probe", "streams"],
+        "groups": ["dp", "noise", "lr", "models", "pool", "test", "epochs", "batch", "probe", "streams"],
         "values": ["epsilon", "loss_mean", "train_acc_mean", "test_acc_mean", "auc", "tpr"],
     },
     "gemm": {
@@ -122,7 +123,9 @@ def read_rows(name):
         for metric in spec["values"]:
             for row in group:
                 value = float(row[metric])
-                require(math.isfinite(value), f"{path}: non-finite value {metric} in {key}")
+                # ε=∞ is a valid result for the non-DP reference and for σ=0 (clipping only).
+                if not (metric == "epsilon" and value == math.inf):
+                    require(math.isfinite(value), f"{path}: non-finite value {metric} in {key}")
                 if metric in {"time_s", "gflops", "bandwidth_gb_s"}:
                     require(value > 0, f"{path}: non-positive value {metric} in {key}")
     return rows, groups
@@ -146,9 +149,12 @@ def validate_stream_counters(stream_rows):
 
 def stats(rows, metric):
     values = [float(row[metric]) for row in rows]
+    # statistics.stdev rejects inf; the only infinite metric is ε, which is constant per configuration.
+    finite = all(math.isfinite(value) for value in values)
+    require(finite or len(set(values)) == 1, f"Non-constant non-finite values of {metric}")
     return {
         "median": statistics.median(values),
-        "stddev": statistics.stdev(values) if len(values) > 1 else 0.0,
+        "stddev": statistics.stdev(values) if len(values) > 1 and finite else 0.0,
         "min": min(values), "max": max(values), "reps": len(values),
     }
 
@@ -275,29 +281,49 @@ def plot_split(rows, tmp):
     save(fig, os.path.join(tmp, "split_v6.png"))
 
 
+def lira_configs(rows):
+    """LiRA configurations in table order: non-DP reference first, then DP-SGD by increasing σ."""
+    groups = defaultdict(list)
+    for row in rows:
+        groups[(int(row["dp"]), float(row["noise"]), float(row["lr"]))].append(row)
+    configs = []
+    for (dp, noise, lr), group in sorted(groups.items(), key=lambda item: (item[0][0], item[0][1])):
+        if not dp:
+            short = "no DP"
+        elif noise == 0:
+            short = "DP σ=0, clip only"
+        else:
+            short = f"DP σ={noise:g}"
+        configs.append({"dp": dp, "noise": noise, "lr": lr, "short": short,
+                        "label": f"{short} (lr {lr:g})", "rows": group,
+                        "epsilon": stats(group, "epsilon")["median"]})
+    return configs
+
+
 def plot_lira(rows, tmp):
-    noises = sorted({float(row["noise"]) for row in rows})
-    eps, auc, auc_sd, tpr, tpr_sd, acc, acc_sd = [], [], [], [], [], [], []
-    for noise in noises:
-        group = [row for row in rows if float(row["noise"]) == noise]
-        eps.append(statistics.median(float(row["epsilon"]) for row in group))
-        for metric, med, sd in [("auc", auc, auc_sd), ("tpr", tpr, tpr_sd),
-                                ("test_acc_mean", acc, acc_sd)]:
-            values = [float(row[metric]) for row in group]
-            med.append(statistics.median(values))
-            sd.append(statistics.stdev(values) if len(values) > 1 else 0.0)
-    order = sorted(range(len(eps)), key=eps.__getitem__)
-    eps = [eps[i] for i in order]
-    fig, axes = plt.subplots(1, 3, figsize=(14, 4))
-    for ax, values, errors, title, ylabel in [
-        (axes[0], auc, auc_sd, "LiRA AUC", "AUC"),
-        (axes[1], tpr, tpr_sd, "LiRA TPR@0.1% FPR", "TPR"),
-        (axes[2], acc, acc_sd, "DP utility", "Mean test accuracy"),
+    configs = lira_configs(rows)
+    finite = sorted((c for c in configs if math.isfinite(c["epsilon"])), key=lambda c: c["epsilon"])
+    infinite = [c for c in configs if not math.isfinite(c["epsilon"])]
+    require(finite, "LiRA series has no configuration with finite epsilon")
+    eps = [c["epsilon"] for c in finite]
+    fig, axes = plt.subplots(1, 3, figsize=(15, 4.3))
+    for ax, metric, title, ylabel in [
+        (axes[0], "auc", "LiRA AUC", "AUC"),
+        (axes[1], "tpr", "LiRA TPR@0.1% FPR", "TPR"),
+        (axes[2], "test_acc_mean", "Utility", "Mean test accuracy"),
     ]:
-        errorbar(ax, eps, [values[i] for i in order], [errors[i] for i in order])
+        med = [stats(c["rows"], metric)["median"] for c in finite]
+        sd = [stats(c["rows"], metric)["stddev"] for c in finite]
+        errorbar(ax, eps, med, sd, label="DP-SGD (finite ε)")
+        # ε=∞ cannot be placed on a log axis, so the references are horizontal lines.
+        for c, style in zip(infinite, ["--", ":"]):
+            ax.axhline(stats(c["rows"], metric)["median"], linestyle=style, color="gray",
+                       label=c["label"] + ", ε=∞")
+        if metric == "auc":
+            ax.axhline(0.5, linewidth=0.8, color="black", alpha=0.4, label="random guess")
         ax.set(xlabel="ε (RDP, δ=1e-5, Poisson-approx)", ylabel=ylabel, title=title)
-        if all(value > 0 for value in eps):
-            ax.set_xscale("log")
+        ax.set_xscale("log")
+    axes[0].legend(fontsize=8)
     save(fig, os.path.join(tmp, "lira_dp.png"))
 
 
@@ -454,9 +480,10 @@ def pm(stat, digits=4):
     return f"${stat['median']:.{digits}g} \\pm {stat['stddev']:.2g}$"
 
 
-def add_table(lines, caption, headers, rows):
+def add_table(lines, caption, headers, rows, size=None):
     require(rows, f"Empty table: {caption}")
-    lines.extend(["\\begin{table}[h]", "\\centering", f"\\caption{{{tex_escape(caption)}}}",
+    lines.extend(["\\begin{table}[h]", "\\centering"] + ([size] if size else []) +
+                 [f"\\caption{{{tex_escape(caption)}}}",
                   "\\begin{tabular}{@{}" + "l" * len(headers) + "@{}}", "\\toprule",
                   " & ".join(tex_escape(header) for header in headers) + " \\\\", "\\midrule"])
     for row in rows:
@@ -522,15 +549,23 @@ def make_observations(all_rows):
                      rf"${value / PEAK_GFLOPS * 100:.2f}\%$ of the theoretical FP32 peak. The rough target "
                      "50-60\\% was not achieved for these small shapes.")
 
-    auc = stat_map(all_rows["lira_dp"], ["noise"], "auc")
-    epsilon = stat_map(all_rows["lira_dp"], ["noise"], "epsilon")
-    if auc and epsilon:
-        auc_values = [value["median"] for value in auc.values()]
-        eps_values = [value["median"] for value in epsilon.values()]
-        lines.append(rf"\item LiRA: AUC medians fall within ${min(auc_values):.4f}$--${max(auc_values):.4f}$ "
-                     rf"at epsilon ${min(eps_values):.4g}$--${max(eps_values):.4g}$. No "
-                     "monotonic privacy/utility trade-off is visible; this configuration does not prove resistance "
-                     "to LiRA in other settings.")
+    configs = lira_configs(all_rows["lira_dp"])
+    dp_configs = [c for c in configs if c["dp"]]  # sorted by increasing σ
+    if dp_configs:
+        auc = [stats(c["rows"], "auc")["median"] for c in dp_configs]
+        acc = [stats(c["rows"], "test_acc_mean")["median"] for c in dp_configs]
+        monotonic = all(a >= b for a, b in zip(auc, auc[1:])) and all(a >= b for a, b in zip(acc, acc[1:]))
+        trend = ("AUC and test accuracy decrease monotonically with growing noise"
+                 if monotonic else "the AUC/accuracy medians are not monotonic in the noise")
+        line = (rf"\item LiRA/DP-SGD: from $\sigma={dp_configs[0]['noise']:g}$ to "
+                rf"$\sigma={dp_configs[-1]['noise']:g}$ the AUC median goes from ${auc[0]:.4f}$ to ${auc[-1]:.4f}$ "
+                rf"and test accuracy from ${acc[0]:.4f}$ to ${acc[-1]:.4f}$; {trend}.")
+        reference = [c for c in configs if not c["dp"]]
+        if reference:
+            ref = reference[0]["rows"]
+            line += (rf" The non-DP reference reaches AUC ${stats(ref, 'auc')['median']:.4f}$ at test accuracy "
+                     rf"${stats(ref, 'test_acc_mean')['median']:.4f}$.")
+        lines.append(line + " The result applies to this model, dataset and number of shadow models.")
     lines.append("\\item The arena used/capacity difference is mostly alignment, and the observed delta "
                  "cudaMemGetInfo also includes allocation rounding by the runtime; it is not an exact "
                  "measurement of the process's own VRAM.")
@@ -620,12 +655,14 @@ def make_tex(all_rows, path):
               ["Variant", "M×N×K", "GFLOP/s", "% peak"], rows)
 
     rows = []
-    for noise in sorted({float(row["noise"]) for row in all_rows["lira_dp"]}):
-        group = [row for row in all_rows["lira_dp"] if float(row["noise"]) == noise]
-        rows.append([f"{noise:g}", f"{statistics.median(float(row['epsilon']) for row in group):.4g}",
-                     pm(stats(group, "auc")), pm(stats(group, "tpr")), pm(stats(group, "test_acc_mean"))])
+    for c in lira_configs(all_rows["lira_dp"]):
+        eps = r"$\infty$" if not math.isfinite(c["epsilon"]) else f"{c['epsilon']:.2f}"
+        label = tex_escape(c["short"]).replace("σ", r"$\sigma$")  # Latin Modern has no Greek glyphs
+        rows.append([label, f"{c['lr']:g}", eps, pm(stats(c["rows"], "auc"), 3), pm(stats(c["rows"], "tpr"), 3),
+                     pm(stats(c["rows"], "train_acc_mean"), 3), pm(stats(c["rows"], "test_acc_mean"), 3)])
     add_table(lines, "DP-SGD and leave-one-out LiRA (Poisson-approx)",
-              ["sigma", "epsilon", "AUC", "TPR@0.1%FPR", "Test accuracy"], rows)
+              ["Variant", "lr", "epsilon", "AUC", "TPR@0.1%FPR", "Train acc.", "Test acc."], rows,
+              size="\\footnotesize")
 
     lines.extend(make_observations(all_rows))
     lines.extend(["\\subsection{Roofline and RAM/PRAM interpretation}",
